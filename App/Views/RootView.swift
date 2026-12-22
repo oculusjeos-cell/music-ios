@@ -1,0 +1,60 @@
+import MusicCore
+import SwiftUI
+
+struct RootView: View {
+    @Environment(Player.self) private var player
+    @Environment(Library.self) private var library
+    @State private var showsPlayer = false
+
+    var body: some View {
+        @Bindable var player = player
+        TabView {
+            Tab("Home", systemImage: "house.fill") { NavigationStack { HomeView() } }
+            Tab("Library", systemImage: "square.stack.fill") { NavigationStack { LibraryView() } }
+            Tab(role: .search) { NavigationStack { SearchView() } }
+        }
+        .tabViewBottomAccessory { MiniPlayer { showsPlayer = player.current != nil } }
+        .tabBarMinimizeBehavior(.onScrollDown)
+        .sheet(isPresented: $showsPlayer) { NowPlayingView() }
+        .alert("Can't play that", isPresented: Binding { player.errorMessage != nil } set: { if !$0 { player.errorMessage = nil } }) {
+            Button("OK") {}
+        } message: { Text(player.errorMessage ?? "") }
+        .alert("Your library couldn't be read", isPresented: .constant(library.loadError != nil)) {} message: {
+            Text("Nothing was deleted. Update the app and open it again.\n\(library.loadError ?? "")")
+        }
+    }
+}
+
+struct MiniPlayer: View {
+    @Environment(Player.self) private var player
+    let open: () -> Void
+
+    var body: some View {
+        HStack(spacing: 10) {
+            Button(action: open) {
+                HStack(spacing: 10) {
+                    ArtView(track: player.current, size: 32, radius: 6)
+                    VStack(alignment: .leading, spacing: 0) {
+                        Text(player.current?.title ?? "Nothing playing").font(.subheadline.weight(.semibold)).lineLimit(1)
+                        if let artist = player.current?.artist { Text(artist).font(.caption).foregroundStyle(.secondary).lineLimit(1) }
+                    }
+                    Spacer(minLength: 0)
+                }
+                .contentShape(.rect)
+            }
+            .buttonStyle(.plain)
+            .accessibilityIdentifier("miniPlayer")
+            if player.isLoading { ProgressView().frame(width: 40) } else {
+                Button { player.toggle() } label: {
+                    Image(systemName: player.isPlaying ? "pause.fill" : "play.fill").font(.title3).frame(width: 40, height: 40)
+                }
+                .accessibilityLabel(player.isPlaying ? "Pause" : "Play")
+            }
+            Button { player.next() } label: { Image(systemName: "forward.fill").frame(width: 36, height: 40) }
+                .accessibilityLabel("Next song")
+        }
+        .tint(.primary)
+        .padding(.horizontal, 14)
+        .disabled(player.current == nil)
+    }
+}

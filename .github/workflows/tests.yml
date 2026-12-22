@@ -1,0 +1,102 @@
+name: Music app tests
+# Full test run on Apple silicon.
+on:
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: Branch or commit to test
+        default: main
+      runner:
+        description: macOS image
+        default: macos-26
+
+permissions:
+  contents: read
+
+concurrency:
+  group: tests-${{ inputs.ref }}-${{ inputs.runner }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    runs-on: ${{ inputs.runner }}
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: ${{ inputs.ref }}
+          persist-credentials: false
+      - name: Select Xcode and generate project
+        run: |
+          set -euo pipefail
+          xcode=$(ls -d /Applications/Xcode_26*.app | sort -V | tail -1)
+          echo "DEVELOPER_DIR=$xcode/Contents/Developer" >> "$GITHUB_ENV"
+          export DEVELOPER_DIR="$xcode/Contents/Developer"
+          xcodebuild -version
+          uname -m
+          mkdir -p "$RUNNER_TEMP/tools"
+          curl --fail --silent --show-error --location --retry 3 \
+            'https://github.com/yonaskolb/XcodeGen/releases/download/2.49.0/xcodegen.zip' -o "$RUNNER_TEMP/tools/xcodegen.zip"
+          printf '%s  %s\n' 'ae5598b33a19ad1e23e775d6648f97375c3529c970905f489358a21055b65e53' "$RUNNER_TEMP/tools/xcodegen.zip" | shasum -a 256 -c
+          unzip -q "$RUNNER_TEMP/tools/xcodegen.zip" -d "$RUNNER_TEMP/tools"
+          "$RUNNER_TEMP/tools/xcodegen/bin/xcodegen" generate
+      - name: Start iPhone simulator
+        id: simulator
+        run: |
+          set -euo pipefail
+          udid=$(xcrun simctl list devices available -j | python3 scripts/pick-simulator.py)
+          xcrun simctl boot "$udid"
+          echo "udid=$udid" >> "$GITHUB_OUTPUT"
+      - name: Build for iPhone (unsigned)
+        run: |
+          set -euo pipefail
+          xcodebuild -project Playhead.xcodeproj -scheme Playhead -configuration Release -destination 'generic/platform=iOS' \
+            -derivedDataPath DerivedData/device CODE_SIGNING_ALLOWED=NO COMPILER_INDEX_STORE_ENABLE=NO build -quiet \
+            > "$RUNNER_TEMP/device.log" 2>&1 && status=0 || status=$?
+          grep -E "error:" "$RUNNER_TEMP/device.log" | sort -u | head -80 || true
+          exit $status
+      - name: Build for testing
+        if: ${{ !cancelled() }}
+        env:
+          SIMULATOR: ${{ steps.simulator.outputs.udid }}
+        run: |
+          set -euo pipefail
+          xcodebuild -project Playhead.xcodeproj -scheme Playhead -destination "platform=iOS Simulator,id=$SIMULATOR" \
+            -derivedDataPath DerivedData/simulator CODE_SIGNING_ALLOWED=NO COMPILER_INDEX_STORE_ENABLE=NO \
+            build-for-testing -quiet > "$RUNNER_TEMP/sim.log" 2>&1 && status=0 || status=$?
+          grep -E "error:" "$RUNNER_TEMP/sim.log" | sort -u | head -80 || true
+          [ $status -eq 0 ] || exit $status
+          xcrun simctl bootstatus "$SIMULATOR" -b
+      - name: Core tests
+        if: ${{ !cancelled() }}
+        run: swift test --package-path Core
+      - name: UI tests
+        if: ${{ !cancelled() }}
+        env:
+          SIMULATOR: ${{ steps.simulator.outputs.udid }}
+        run: |
+          xcodebuild -project Playhead.xcodeproj -scheme Playhead -destination "platform=iOS Simulator,id=$SIMULATOR" \
+            -derivedDataPath DerivedData/simulator -resultBundlePath DerivedData/UI.xcresult \
+            -only-testing:PlayheadUITests -parallel-testing-enabled NO -retry-tests-on-failure -test-iterations 2 \
+            -test-timeouts-enabled YES -default-test-execution-time-allowance 300 \
+            CODE_SIGNING_ALLOWED=NO test-without-building > "$RUNNER_TEMP/ui.log" 2>&1 && status=0 || status=$?
+          echo "::group::Failures"
+          grep -nE "error: -\[|: error:|Assertion Failure|XCTAssert|failed \(|Failed to" "$RUNNER_TEMP/ui.log" | head -60 || true
+          echo "::endgroup::"
+          grep -vE "^\s*$|IDELaunchReport|DVTDeviceOperation" "$RUNNER_TEMP/ui.log" | tail -400
+          exit $status
+      - name: Export screenshots
+        if: ${{ !cancelled() }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/shots"
+          xcrun xcresulttool export attachments --path DerivedData/UI.xcresult --output-path "$RUNNER_TEMP/shots" || true
+          # Small copies printed into the log, so screens can be reviewed where artifact downloads are blocked.
+          python3 scripts/print-shots.py "$RUNNER_TEMP/shots" || true
+      - name: Upload screenshots
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: screenshots
+          path: ${{ runner.temp }}/shots
+          retention-days: 7
+          if-no-files-found: ignore

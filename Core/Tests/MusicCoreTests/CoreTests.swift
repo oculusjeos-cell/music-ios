@@ -1,0 +1,212 @@
+import XCTest
+@testable import MusicCore
+
+struct SeededRandom: RandomNumberGenerator {
+    var state: UInt64
+    mutating func next() -> UInt64 {
+        state &+= 0x9E3779B97F4A7C15
+        var z = state
+        z = (z ^ (z >> 30)) &* 0xBF58476D1CE4E5B9
+        z = (z ^ (z >> 27)) &* 0x94D049BB133111EB
+        return z ^ (z >> 31)
+    }
+}
+
+final class MatcherTests: XCTestCase {
+    func testMatchesAcrossRemasterFeaturesAndAccents() {
+        let a = Track(title: "Halo (feat. Someone)", artist: "Beyonc\u{e9}", duration: 261)
+        let b = Track(title: "Dreams", artist: "Fleetwood Mac", duration: 257)
+        let matcher = SongMatcher(tracks: [a, b])
+        XCTAssertEqual(matcher.match(SongReference(title: "Halo", artist: "Beyonce", duration: 262))?.id, a.id)
+        XCTAssertEqual(matcher.match(SongReference(title: "Dreams - 2004 Remaster", artist: "Fleetwood Mac"))?.id, b.id)
+    }
+
+    func testNeverSwapsInALiveTakeOrWrongArtist() {
+        let live = Track(title: "Dreams (Live)", artist: "Fleetwood Mac")
+        let other = Track(title: "Dreams", artist: "The Cranberries")
+        XCTAssertNil(SongMatcher(tracks: [live, other]).match(SongReference(title: "Dreams", artist: "Fleetwood Mac")))
+    }
+
+    func testPicksClosestDuration() {
+        let long = Track(title: "Song", artist: "A", duration: 215), exact = Track(title: "Song", artist: "A", duration: 200)
+        XCTAssertEqual(SongMatcher(tracks: [long, exact]).match(SongReference(title: "Song", artist: "A, B", duration: 201))?.id, exact.id)
+    }
+
+    func testPrefersBetterAudio() {
+        let lossy = Track(title: "Song", artist: "A", duration: 200, quality: .lossy)
+        let hiRes = Track(title: "Song", artist: "A", duration: 201, quality: .hiRes)
+        for order in [[lossy, hiRes], [hiRes, lossy]] {
+            XCTAssertEqual(SongMatcher(tracks: order).match(SongReference(title: "Song", artist: "A", duration: 200))?.id, hiRes.id)
+        }
+    }
+
+    func testNonLatinTitles() {
+        let track = Track(title: "\u{591c}\u{306b}\u{99c6}\u{3051}\u{308b}", artist: "YOASOBI")
+        XCTAssertEqual(SongMatcher(tracks: [track]).match(SongReference(title: track.title, artist: "YOASOBI"))?.id, track.id)
+    }
+}
+
+final class SpotifyImportTests: XCTestCase {
+    func testPlaylistFileSkipsPodcasts() throws {
+        let json = #"{"playlists":[{"name":"Gym","lastModifiedDate":"2026-01-01","items":[{"track":{"trackName":"T","artistName":"A","albumName":"L","trackUri":"x"},"episode":null,"localTrack":null,"addedDate":"2026-01-01"},{"track":null,"episode":{"episodeName":"E"}}],"description":null,"numberOfFollowers":0}]}"#
+        XCTAssertEqual(try SpotifyDataFile.read(Data(json.utf8)),
+                       .playlists([ImportedPlaylist(name: "Gym", songs: [SongReference(title: "T", artist: "A", album: "L")])]))
+    }
+
+    func testLikedSongs() throws {
+        let json = #"{"tracks":[{"artist":"A","album":"L","track":"T","uri":"x"}],"albums":[],"shows":[]}"#
+        guard case .playlists(let lists) = try SpotifyDataFile.read(Data(json.utf8)) else { return XCTFail() }
+        XCTAssertTrue(lists[0].isLikedSongs)
+        XCTAssertEqual(lists[0].songs.count, 1)
+    }
+
+    func testBothHistoryFormats() throws {
+        let short = #"[{"endTime":"2026-03-01 10:05","artistName":"A","trackName":"T","msPlayed":180000}]"#
+        let long = #"[{"ts":"2026-03-01T10:05:00Z","ms_played":4000,"master_metadata_track_name":"T","master_metadata_album_artist_name":"A","master_metadata_album_album_name":"L","skipped":true},{"ts":"2026-03-01T10:05:00Z","ms_played":4000,"master_metadata_track_name":null,"master_metadata_album_artist_name":null}]"#
+        guard case .history(let a) = try SpotifyDataFile.read(Data(short.utf8)),
+              case .history(let b) = try SpotifyDataFile.read(Data(long.utf8)) else { return XCTFail() }
+        XCTAssertEqual(a.count, 1); XCTAssertEqual(b.count, 1)
+        XCTAssertEqual(a[0].date, b[0].date)
+        XCTAssertEqual(a[0].secondsPlayed, 180)
+        XCTAssertEqual(b[0].skipped, true)
+    }
+
+    func testRejectsOtherFiles() {
+        XCTAssertThrowsError(try SpotifyDataFile.read(Data(#"{"hello":1}"#.utf8)))
+        XCTAssertThrowsError(try SpotifyDataFile.read(Data(#"[{"hello":1}]"#.utf8)))
+    }
+
+    func testAPIPlaylistPage() throws {
+        let json = #"{"items":[{"item":{"name":"T","artists":[{"name":"A"},{"name":"B"}],"album":{"name":"L"},"duration_ms":1000}},{"item":{"name":"Episode"}},{"item":null}],"next":null}"#
+        let page = try JSONDecoder().decode(SpotifyAPI.Page<SpotifyAPI.PlaylistItem>.self, from: Data(json.utf8))
+        XCTAssertEqual(page.items.compactMap { $0.song?.reference },
+                       [SongReference(title: "T", artist: "A, B", album: "L", duration: 1)])
+    }
+}
+
+final class QueueTests: XCTestCase {
+    let ids = (0..<5).map { _ in UUID() }
+
+    func testManualQueueComesFirstAndBackWorks() {
+        var q = PlayQueue()
+        q.play(ids, startingAt: 1)
+        let extra = UUID()
+        q.addToQueue(extra)
+        XCTAssertEqual(q.advance(), extra)
+        XCTAssertEqual(q.advance(), ids[2])
+        XCTAssertEqual(q.goBack(), extra)
+        XCTAssertEqual(q.advance(), ids[2])
+    }
+
+    func testShuffleKeepsEverySongAndTurnsOffCleanly() {
+        var q = PlayQueue()
+        q.setShuffle(true)
+        q.play(ids, startingAt: 2)
+        XCTAssertEqual(q.current, ids[2])
+        XCTAssertEqual(Set(q.upNext), Set(ids).subtracting([ids[2]]))
+        q.setShuffle(false)
+        XCTAssertEqual(q.upNext, [ids[3], ids[4]])
+    }
+
+    func testJumpAhead() {
+        var q = PlayQueue()
+        q.play(ids)
+        XCTAssertEqual(q.jump(to: ids[2]), [ids[0], ids[1]])
+        XCTAssertEqual(q.current, ids[2])
+        XCTAssertEqual(q.upNext, [ids[3], ids[4]])
+        XCTAssertNil(q.jump(to: ids[0]))
+    }
+
+    func testRepeat() {
+        var q = PlayQueue()
+        q.play([ids[0]])
+        q.repeatMode = .one
+        XCTAssertEqual(q.advance(ended: true), ids[0])
+        q.repeatMode = .off
+        XCTAssertNil(q.advance(ended: true))
+        q.play([ids[0], ids[1]], startingAt: 1)
+        q.repeatMode = .all
+        XCTAssertEqual(q.advance(ended: true), ids[0])
+    }
+}
+
+final class RecommenderTests: XCTestCase {
+    var utc: Calendar { var c = Calendar(identifier: .gregorian); c.timeZone = TimeZone(identifier: "UTC")!; return c }
+    let now = Date(timeIntervalSince1970: 1_800_000_000)
+
+    func library() -> [Track] {
+        let genres = ["rock", "rap", "house", "jazz"]
+        return (0..<200).map { i in
+            let g = i % 4
+            return Track(title: "Song \(i)", artist: "Artist \(i % 40)", album: "Album \(i % 80)", genre: genres[g],
+                         year: 1990 + g * 8, duration: 200,
+                         sound: SoundProfile(energy: Double(g) / 4 + 0.1, brightness: Double((i / 4) % 5) / 5, pace: Double(g) / 4))
+        }
+    }
+
+    func testSpotifyLoginPlaylistsNeverAffectPicks() {
+        let tracks = library()
+        let entries = tracks.suffix(20).map { PlaylistEntry(trackID: $0.id, reference: SongReference(title: $0.title, artist: $0.artist)) }
+        let list = Playlist(name: "Liked", origin: .spotifyLogin, isLikedSongs: true, entries: entries)
+        var a = SeededRandom(state: 1), b = SeededRandom(state: 1)
+        let request = Recommender.Request(now: now, calendar: utc)
+        XCTAssertEqual(Recommender(tracks: tracks, events: [], playlists: [list]).picks(request, using: &a),
+                       Recommender(tracks: tracks, events: [], playlists: []).picks(request, using: &b))
+    }
+
+    func testSkipsSteerTheSession() {
+        let tracks = library()
+        let rap = tracks.filter { $0.genre == "rap" }.prefix(3)
+        let events = rap.enumerated().map { PlayEvent(trackID: $1.id, date: now.addingTimeInterval(Double($0 - 4) * 30), heard: 0.05, skipped: true) }
+        var r = SeededRandom(state: 2)
+        let picks = Recommender(tracks: tracks, events: events, playlists: []).picks(.init(count: 20, now: now, calendar: utc), using: &r)
+        let byID = Dictionary(uniqueKeysWithValues: tracks.map { ($0.id, $0) })
+        XCTAssertLessThanOrEqual(picks.filter { byID[$0.trackID]?.genre == "rap" }.count, 1)
+    }
+
+    func testNoBackToBackArtistsNoRepeatsAndBlockedStaysOut() {
+        let tracks = library()
+        var r = SeededRandom(state: 3)
+        let blocked = Set(tracks.prefix(50).map(\.id))
+        let picks = Recommender(tracks: tracks, events: [], playlists: [], blocked: blocked)
+            .picks(.init(count: 30, now: now, seeds: [tracks[100].id], calendar: utc), using: &r)
+        let byID = Dictionary(uniqueKeysWithValues: tracks.map { ($0.id, $0) })
+        let artists = picks.map { byID[$0.trackID]!.artist }
+        XCTAssertEqual(picks.count, 30)
+        XCTAssertEqual(Set(picks.map(\.trackID)).count, 30)
+        XCTAssertTrue(zip(artists, artists.dropFirst()).allSatisfy { $0 != $1 })
+        XCTAssertTrue(blocked.isDisjoint(with: picks.map(\.trackID)))
+    }
+
+    /// A made-up listener with hidden tastes. The recommender only sees plays and skips.
+    func testLearnsAHiddenTasteFarBetterThanShuffle() {
+        let tracks = library()
+        func enjoys(_ t: Track) -> Double {
+            (t.genre == "house" ? 0.45 : t.genre == "jazz" ? 0.25 : 0.05) + (Int(t.artist.dropFirst(7))! % 3 == 0 ? 0.4 : 0)
+        }
+        func run(smart: Bool, seed: UInt64) -> Double {
+            var random = SeededRandom(state: seed), events: [PlayEvent] = [], enjoyed = 0.0, counted = 0.0
+            for day in 0..<30 {
+                var time = now.addingTimeInterval(Double(day) * 86_400)
+                for _ in 0..<4 {
+                    let ids: [UUID]
+                    if smart {
+                        ids = Recommender(tracks: tracks, events: events, playlists: [])
+                            .picks(.init(count: 5, now: time, calendar: utc), using: &random).map(\.trackID)
+                    } else { ids = tracks.shuffled(using: &random).prefix(5).map(\.id) }
+                    for id in ids {
+                        let ok = Double.random(in: 0...1, using: &random) < enjoys(tracks.first { $0.id == id }!)
+                        time += ok ? 200 : 15
+                        events.append(PlayEvent(trackID: id, date: time, heard: ok ? 1 : 0.07, skipped: !ok))
+                        if day >= 10 { counted += 1; enjoyed += ok ? 1 : 0 }
+                    }
+                }
+            }
+            return enjoyed / counted
+        }
+        let smart = (1...4).map { run(smart: true, seed: $0) }.reduce(0, +) / 4
+        let shuffle = (1...4).map { run(smart: false, seed: $0) }.reduce(0, +) / 4
+        print("finished songs: recommender \(smart), shuffle \(shuffle)")
+        XCTAssertGreaterThan(smart, shuffle * 1.6)
+    }
+}

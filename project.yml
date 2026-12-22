@@ -1,0 +1,52 @@
+name: Playhead
+options:
+  minimumXcodeGenVersion: 2.49.0
+  deploymentTarget:
+    iOS: '26.0'
+settings:
+  base:
+    SWIFT_VERSION: '5.0'
+    SWIFT_STRICT_CONCURRENCY: minimal
+    MARKETING_VERSION: '1.0'
+    CURRENT_PROJECT_VERSION: '1'
+packages:
+  MusicCore:
+    path: Core
+targets:
+  Playhead:
+    type: application
+    platform: iOS
+    sources:
+      - path: App
+        excludes: [Info.plist]
+    dependencies:
+      - package: MusicCore
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.playhead.music
+        INFOPLIST_FILE: App/Info.plist
+        GENERATE_INFOPLIST_FILE: NO
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
+        TARGETED_DEVICE_FAMILY: '1'
+  PlayheadUITests:
+    type: bundle.ui-testing
+    platform: iOS
+    sources:
+      - path: UITests
+    dependencies:
+      - target: Playhead
+    settings:
+      base:
+        GENERATE_INFOPLIST_FILE: YES
+        PRODUCT_BUNDLE_IDENTIFIER: com.playhead.music.uitests
+        TEST_TARGET_NAME: Playhead
+schemes:
+  Playhead:
+    build:
+      targets:
+        Playhead: all
+    test:
+      config: Debug
+      targets:
+        - PlayheadUITests

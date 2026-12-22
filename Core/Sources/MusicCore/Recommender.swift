@@ -1,0 +1,202 @@
+import Foundation
+
+/// Picks what to play next from the user's own listening. Everything runs on the phone.
+///
+/// Each song gets a score from: how the user treated it, its artist and its genre before (recent listens count
+/// more); how well it fits the last few songs, including what was just skipped; the time of day it is usually
+/// played; how tired of it the user is likely to be; and a bonus for songs it knows little about, sized by the
+/// `adventure` dial. Songs are then put in an order that spaces artists out and keeps the energy smooth.
+public struct Recommender {
+    public struct Pick: Equatable, Sendable {
+        public let trackID: UUID
+        public let score: Double
+        public let reason: String
+    }
+
+    public struct Request {
+        public var count: Int
+        public var now: Date
+        /// 0 plays only favorites, 1 mostly songs the user has rarely heard.
+        public var adventure: Double
+        /// A song, artist or mood to stay close to.
+        public var seeds: [UUID]
+        public var exclude: Set<UUID>
+        public var calendar: Calendar
+
+        public init(count: Int = 25, now: Date = Date(), adventure: Double = 0.35, seeds: [UUID] = [],
+                    exclude: Set<UUID> = [], calendar: Calendar = .current) {
+            self.count = count
+            self.now = now
+            self.adventure = min(max(adventure, 0), 1)
+            self.seeds = seeds
+            self.exclude = exclude
+            self.calendar = calendar
+        }
+    }
+
+    private struct Tally {
+        var good = 0.0
+        var total = 0.0
+        /// The average reward, pulled toward `prior` until there is enough evidence.
+        func mean(prior: Double, strength: Double) -> Double { (good + prior * strength) / (total + strength) }
+    }
+
+    private static let neutral = 0.55
+    private static let halfLife: TimeInterval = 45 * 86_400
+    private static let sessionGap: TimeInterval = 45 * 60
+
+    private let tracks: [Track]
+    private let byID: [UUID: Track]
+    private let liked: Set<UUID>
+    private let blocked: Set<UUID>
+    private let events: [PlayEvent]
+    private let neighbors: [UUID: Set<UUID>]
+
+    /// Playlists that came through Spotify login are ignored, as Spotify's developer policy requires.
+    public init(tracks: [Track], events: [PlayEvent], playlists: [Playlist], blocked: Set<UUID> = []) {
+        self.tracks = tracks
+        self.blocked = blocked
+        byID = Dictionary(tracks.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        self.events = events.sorted { $0.date < $1.date }
+        let usable = playlists.filter { $0.origin != .spotifyLogin }
+        liked = Set(usable.filter(\.isLikedSongs).flatMap { $0.entries.compactMap(\.trackID) })
+        var neighbors: [UUID: Set<UUID>] = [:]
+        // Very long lists say little about which songs belong together.
+        for list in usable where !list.isLikedSongs && list.entries.count <= 200 {
+            let ids = Set(list.entries.compactMap(\.trackID))
+            for id in ids { neighbors[id, default: []].formUnion(ids) }
+        }
+        self.neighbors = neighbors
+    }
+
+    public func picks<G: RandomNumberGenerator>(_ request: Request, using random: inout G) -> [Pick] {
+        var trackTally: [UUID: Tally] = [:], artistTally: [String: Tally] = [:], genreTally: [String: Tally] = [:]
+        var lastPlayed: [UUID: Date] = [:], hours: [UUID: [Double]] = [:]
+        for event in events where event.date <= request.now {
+            guard let track = byID[event.trackID] else { continue }
+            let weight = pow(0.5, request.now.timeIntervalSince(event.date) / Self.halfLife)
+            func add(_ tally: inout Tally) { tally.good += event.reward * weight; tally.total += weight }
+            add(&trackTally[track.id, default: Tally()])
+            add(&artistTally[key(track.artist), default: Tally()])
+            if let genre = track.genre { add(&genreTally[key(genre), default: Tally()]) }
+            lastPlayed[track.id] = event.date
+            if !event.skipped { hours[track.id, default: []].append(hour(event.date, request.calendar)) }
+        }
+
+        let session = currentSession(at: request.now)
+        let enjoyed = session.filter { !$0.skipped }.suffix(5).compactMap { byID[$0.trackID] }
+        let rejected = session.filter { $0.skipped && $0.heard < 0.5 }.suffix(5).compactMap { byID[$0.trackID] }
+        let seeds = request.seeds.compactMap { byID[$0] }
+        let nowHour = hour(request.now, request.calendar)
+
+        var pool: [(track: Track, score: Double, reason: String)] = []
+        for track in tracks where !request.exclude.contains(track.id) && !blocked.contains(track.id) {
+            let genreMean = track.genre.flatMap { genreTally[key($0)] }?.mean(prior: Self.neutral, strength: 6) ?? Self.neutral
+            let artistMean = artistTally[key(track.artist)]?.mean(prior: genreMean, strength: 4) ?? genreMean
+            let tally = trackTally[track.id] ?? Tally()
+            var taste = tally.mean(prior: artistMean, strength: 2)
+            if liked.contains(track.id) { taste += 0.15 }
+
+            let seedFit = seeds.map { similarity(track, $0) }.max() ?? 0
+            let sessionFit = average(enjoyed.map { similarity(track, $0) })
+            let dislike = rejected.map { similarity(track, $0) }.max() ?? 0
+
+            var timeFit = 0.0
+            if let played = hours[track.id], played.count >= 3 {
+                timeFit = average(played.map { max(0, 1 - hourGap($0, nowHour) / 4) })
+            }
+            var fatigue = 0.0
+            if let last = lastPlayed[track.id] {
+                fatigue = exp(-request.now.timeIntervalSince(last) / (18 * 3600))
+            }
+            let unknown = 1 / (1 + tally.total).squareRoot()
+            let explore = (request.adventure * 0.7 - 0.12) * unknown
+
+            var score = taste + 0.35 * sessionFit - 0.4 * dislike + 0.15 * timeFit - 0.8 * fatigue + explore
+            score += seeds.isEmpty ? 0 : 1.2 * seedFit
+            score += Double.random(in: 0...(0.05 + 0.1 * request.adventure), using: &random)
+
+            pool.append((track, score, reason(track, tally: tally.total, artistMean: artistMean, seeds: seeds,
+                                              seedFit: seedFit, enjoyed: enjoyed, timeFit: timeFit, unknown: unknown)))
+        }
+        pool.sort { $0.score > $1.score }
+        // Ordering looks at a shortlist, so weak songs never win on variety alone.
+        return order(Array(pool.prefix(max(request.count * 3, 40))), count: request.count,
+                     startEnergy: (enjoyed.last ?? seeds.first)?.sound?.energy)
+    }
+
+    public func picks(_ request: Request = Request()) -> [Pick] {
+        var random = SystemRandomNumberGenerator()
+        return picks(request, using: &random)
+    }
+
+    private func order(_ shortlist: [(track: Track, score: Double, reason: String)], count: Int, startEnergy: Double?) -> [Pick] {
+        var left = shortlist, result: [Pick] = [], recentArtists: [String] = [], albums: [String: Int] = [:]
+        var energy = startEnergy
+        while result.count < count, !left.isEmpty {
+            var best = 0, bestValue = -Double.infinity
+            for (index, item) in left.enumerated() {
+                var value = item.score
+                if let gap = recentArtists.reversed().firstIndex(of: key(item.track.artist)) {
+                    value -= 0.6 / Double(recentArtists.reversed().distance(from: recentArtists.reversed().startIndex, to: gap) + 1)
+                }
+                if !item.track.album.isEmpty { value -= 0.08 * Double(albums[key(item.track.album)] ?? 0) }
+                if let energy, let next = item.track.sound?.energy { value -= 0.3 * abs(energy - next) }
+                if value > bestValue { best = index; bestValue = value }
+            }
+            let item = left.remove(at: best)
+            result.append(Pick(trackID: item.track.id, score: item.score, reason: item.reason))
+            recentArtists = Array((recentArtists + [key(item.track.artist)]).suffix(5))
+            albums[key(item.track.album), default: 0] += 1
+            energy = item.track.sound?.energy ?? energy
+        }
+        return result
+    }
+
+    /// 0...1. Same artist, genre, era, shared playlists and measured sound.
+    func similarity(_ a: Track, _ b: Track) -> Double {
+        if a.id == b.id { return 1 }
+        var score = 0.0, possible = 0.35 + 0.2
+        if key(a.artist) == key(b.artist) { score += 0.35 }
+        if neighbors[a.id]?.contains(b.id) == true { score += 0.2 }
+        if let x = a.genre, let y = b.genre { possible += 0.25; if key(x) == key(y) { score += 0.25 } }
+        if let x = a.year, let y = b.year { possible += 0.1; score += 0.1 * max(0, 1 - Double(abs(x - y)) / 15) }
+        if let x = a.sound, let y = b.sound {
+            possible += 0.3
+            // Most songs are loosely alike, so only close matches should count.
+            score += 0.3 * max(0, (x.similarity(to: y) - 0.6) / 0.4)
+        }
+        return score / possible
+    }
+
+    private func currentSession(at now: Date) -> [PlayEvent] {
+        var session: [PlayEvent] = [], edge = now
+        for event in events.reversed() where event.date <= now {
+            guard edge.timeIntervalSince(event.date) < Self.sessionGap else { break }
+            session.append(event)
+            edge = event.date
+        }
+        return session.reversed()
+    }
+
+    private func reason(_ track: Track, tally: Double, artistMean: Double, seeds: [Track], seedFit: Double,
+                        enjoyed: [Track], timeFit: Double, unknown: Double) -> String {
+        if let seed = seeds.max(by: { similarity(track, $0) < similarity(track, $1) }), seedFit > 0.3 {
+            return "Similar to \(seed.title)"
+        }
+        if let near = enjoyed.last(where: { similarity(track, $0) > 0.45 }) { return "Goes with \(near.title)" }
+        if timeFit > 0.6 { return "You often play this around now" }
+        if liked.contains(track.id) { return "From your liked songs" }
+        if tally == 0 { return artistMean > 0.65 ? "New to you, from \(track.artist)" : "You haven't played this yet" }
+        if artistMean > 0.65 { return "You play a lot of \(track.artist)" }
+        return unknown > 0.6 ? "Worth another listen" : "A regular of yours"
+    }
+
+    private func key(_ text: String) -> String { text.lowercased() }
+    private func average(_ values: [Double]) -> Double { values.isEmpty ? 0 : values.reduce(0, +) / Double(values.count) }
+    private func hour(_ date: Date, _ calendar: Calendar) -> Double {
+        let parts = calendar.dateComponents([.hour, .minute], from: date)
+        return Double(parts.hour ?? 0) + Double(parts.minute ?? 0) / 60
+    }
+    private func hourGap(_ a: Double, _ b: Double) -> Double { min(abs(a - b), 24 - abs(a - b)) }
+}

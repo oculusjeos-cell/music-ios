@@ -1,0 +1,221 @@
+import AVFoundation
+import MusicCore
+import Observation
+
+/// Everything the user has: songs, playlists and listening history. Saved as one file on the phone.
+@MainActor @Observable
+final class Library {
+    private struct Saved: Codable {
+        var tracks: [Track] = []
+        var playlists: [Playlist] = []
+        var events: [PlayEvent] = []
+        var blocked: Set<UUID> = []
+    }
+
+    private var saved = Saved()
+    private(set) var byID: [UUID: Track] = [:]
+    /// Set when the library file exists but can't be read, so it is never overwritten.
+    private(set) var loadError: String?
+
+    @ObservationIgnored private let folder: URL
+    @ObservationIgnored private var saveTask: Task<Void, Never>?
+    private var file: URL { folder.appending(path: "library.json") }
+    private var songsFolder: URL { folder.appending(path: "Songs") }
+
+    init(folder: URL) {
+        self.folder = folder
+        try? FileManager.default.createDirectory(at: songsFolder, withIntermediateDirectories: true)
+        if FileManager.default.fileExists(atPath: file.path) {
+            do { saved = try JSONDecoder().decode(Saved.self, from: Data(contentsOf: file)) }
+            catch { loadError = error.localizedDescription }
+        }
+        byID = Dictionary(saved.tracks.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
+        if loadError == nil, likedList == nil { saved.playlists.insert(Playlist(name: "Liked Songs", isLikedSongs: true), at: 0) }
+    }
+
+    var allTracks: [Track] { saved.tracks }
+    var tracks: [Track] { saved.tracks.filter(\.inLibrary) }
+    var playlists: [Playlist] { saved.playlists }
+    var events: [PlayEvent] { saved.events }
+    private var likedList: Playlist? { saved.playlists.first { $0.isLikedSongs && $0.origin == .local } }
+
+    func url(for track: Track) -> URL? { track.localFile.map { songsFolder.appending(path: $0) } }
+
+    // MARK: Songs
+
+    /// Adds a song, or updates the copy already here. Returns the stored version.
+    @discardableResult
+    func add(_ track: Track) -> Track {
+        if let appleID = track.appleID, let index = saved.tracks.firstIndex(where: { $0.appleID == appleID }) {
+            if track.inLibrary, !saved.tracks[index].inLibrary { update(saved.tracks[index].id) { $0.inLibrary = true; $0.addedAt = Date() } }
+            return saved.tracks[index]
+        }
+        saved.tracks.append(track)
+        byID[track.id] = track
+        save()
+        return track
+    }
+
+    func update(_ id: UUID, _ change: (inout Track) -> Void) {
+        guard let index = saved.tracks.firstIndex(where: { $0.id == id }) else { return }
+        change(&saved.tracks[index])
+        byID[id] = saved.tracks[index]
+        save()
+    }
+
+    func remove(_ track: Track) {
+        if let url = url(for: track) { try? FileManager.default.removeItem(at: url) }
+        saved.tracks.removeAll { $0.id == track.id }
+        byID[track.id] = nil
+        for index in saved.playlists.indices {
+            for entry in saved.playlists[index].entries.indices where saved.playlists[index].entries[entry].trackID == track.id {
+                saved.playlists[index].entries[entry].trackID = nil
+            }
+        }
+        save()
+    }
+
+    /// Marks which Apple Music songs are downloaded. Loops once, so it stays fast with big libraries.
+    func setAppleDownloads(_ matches: (Track) -> Bool) {
+        for index in saved.tracks.indices {
+            let downloaded = matches(saved.tracks[index])
+            guard saved.tracks[index].isAppleDownload != downloaded else { continue }
+            saved.tracks[index].isAppleDownload = downloaded
+            byID[saved.tracks[index].id] = saved.tracks[index]
+        }
+        save()
+    }
+
+    /// Copies audio files in without re-encoding, so lossless stays lossless.
+    func addFile(at source: URL) async throws {
+        let access = source.startAccessingSecurityScopedResource()
+        defer { if access { source.stopAccessingSecurityScopedResource() } }
+        let name = UUID().uuidString + "." + source.pathExtension.lowercased()
+        let target = songsFolder.appending(path: name)
+        let fallback = source.deletingPathExtension().lastPathComponent
+        try await Task.detached {
+            // Files in Google Drive or iCloud may still need to be fetched. The coordinator waits for that.
+            var problem: NSError?, copyError: Error?
+            NSFileCoordinator().coordinate(readingItemAt: source, error: &problem) { url in
+                do { try FileManager.default.copyItem(at: url, to: target) } catch { copyError = error }
+            }
+            if let error = problem ?? copyError { throw error }
+        }.value
+        do { add(try await FileReader.track(at: target, name: name, fallbackTitle: fallback)) }
+        catch { try? FileManager.default.removeItem(at: target); throw error }
+        rematchMissing()
+    }
+
+    /// Measures how local files sound, for the recommender. Apple Music does not give apps its audio.
+    func measureSound() async {
+        for track in saved.tracks where track.sound == nil {
+            guard let url = url(for: track) else { continue }
+            if let sound = await Task.detached(priority: .background, operation: { FileReader.sound(at: url) }).value {
+                update(track.id) { $0.sound = sound }
+            }
+        }
+    }
+
+    // MARK: Playlists
+
+    func isLiked(_ id: UUID) -> Bool {
+        saved.playlists.contains { $0.isLikedSongs && $0.entries.contains { $0.trackID == id } }
+    }
+
+    func toggleLike(_ track: Track) {
+        if isLiked(track.id) {
+            for index in saved.playlists.indices where saved.playlists[index].isLikedSongs {
+                saved.playlists[index].entries.removeAll { $0.trackID == track.id }
+            }
+        } else if let list = likedList {
+            update(track.id) { $0.inLibrary = true }
+            append(track, to: list.id)
+        }
+        save()
+    }
+
+    @discardableResult
+    func addPlaylist(_ playlist: Playlist) -> Playlist {
+        saved.playlists.append(playlist)
+        save()
+        return playlist
+    }
+
+    func playlist(_ id: UUID) -> Playlist? { saved.playlists.first { $0.id == id } }
+
+    func append(_ track: Track, to playlistID: UUID) {
+        updatePlaylist(playlistID) {
+            $0.entries.append(PlaylistEntry(trackID: track.id, reference: SongReference(title: track.title, artist: track.artist,
+                                                                                       album: track.album, duration: track.duration)))
+        }
+    }
+
+    func updatePlaylist(_ id: UUID, _ change: (inout Playlist) -> Void) {
+        guard let index = saved.playlists.firstIndex(where: { $0.id == id }) else { return }
+        change(&saved.playlists[index])
+        save()
+    }
+
+    func removePlaylist(_ id: UUID) { saved.playlists.removeAll { $0.id == id }; save() }
+    func removeSpotifyLoginData() { saved.playlists.removeAll { $0.origin == .spotifyLogin }; save() }
+
+    func tracks(in playlist: Playlist) -> [Track] { playlist.entries.compactMap { $0.trackID.flatMap { byID[$0] } } }
+
+    /// Fills gaps in playlists with songs that are now in the library.
+    func rematchMissing() {
+        let matcher = SongMatcher(tracks: tracks)
+        for list in saved.playlists.indices {
+            for entry in saved.playlists[list].entries.indices where saved.playlists[list].entries[entry].trackID == nil {
+                saved.playlists[list].entries[entry].trackID = matcher.match(saved.playlists[list].entries[entry].reference)?.id
+            }
+        }
+        save()
+    }
+
+    // MARK: Listening
+
+    func log(_ event: PlayEvent) { saved.events.append(event); save() }
+
+    func addHistory(_ events: [PlayEvent]) {
+        let known = Set(saved.events)
+        saved.events += events.filter { !known.contains($0) }
+        save()
+    }
+
+    func block(_ track: Track) { saved.blocked.insert(track.id); save() }
+    func resetTaste() { saved.events = []; saved.blocked = []; save() }
+
+    var recommender: Recommender {
+        Recommender(tracks: saved.tracks, events: saved.events, playlists: saved.playlists, blocked: saved.blocked)
+    }
+
+    // MARK: Saving
+
+    private func save() {
+        saveTask?.cancel()
+        saveTask = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(1))
+            if !Task.isCancelled { self?.saveNow() }
+        }
+    }
+
+    func saveNow() {
+        guard loadError == nil, let data = try? JSONEncoder().encode(saved) else { return }
+        try? data.write(to: file, options: .atomic)
+    }
+
+    func loadSample() {
+        let rows = [("Night Drive", "The Lanterns", "Neon Roads", "Synthwave", 2019), ("Paper Boats", "Mira Vale", "Low Tide", "Indie", 2021),
+                    ("Gold Teeth", "Kaito Reyes", "Heavy Weather", "Hip-Hop", 2023), ("Slow Orbit", "Mira Vale", "Low Tide", "Indie", 2021),
+                    ("Afterglow", "Juniper Lane", "Afterglow", "Pop", 2024), ("Static Bloom", "The Lanterns", "Neon Roads", "Synthwave", 2019),
+                    ("Corner Store", "Kaito Reyes", "Heavy Weather", "Hip-Hop", 2023), ("Blue Hour", "Odette Finch", "Blue Hour", "Jazz", 2016)]
+        var ids: [Track] = []
+        for (title, artist, album, genre, year) in rows {
+            ids.append(add(Track(title: title, artist: artist, album: album, genre: genre, year: year, duration: 214, appleID: title)))
+        }
+        toggleLike(ids[0]); toggleLike(ids[4])
+        let list = addPlaylist(Playlist(name: "Late Drives", origin: .spotifyFile))
+        for track in ids.prefix(5) { append(track, to: list.id) }
+        updatePlaylist(list.id) { $0.entries.append(PlaylistEntry(reference: SongReference(title: "Missing One", artist: "Nobody"))) }
+    }
+}
