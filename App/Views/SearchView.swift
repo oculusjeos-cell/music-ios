@@ -61,7 +61,7 @@ struct SearchView: View {
             do {
                 let found = try await AppleMusic.search(text)
                 if !Task.isCancelled { results = found; problem = nil }
-            } catch { if !Task.isCancelled { results = []; problem = error.localizedDescription } }
+            } catch { if !Task.isCancelled { results = []; problem = AppleMusic.explain(error); DiagnosticLog.failed("search", error) } }
         }
     }
 }

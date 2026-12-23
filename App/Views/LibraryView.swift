@@ -88,7 +88,7 @@ struct LibraryView: View {
                     VStack(alignment: .leading, spacing: 6) {
                         PlaylistArt(list: list, radius: 12)
                         Text(list.name).font(.subheadline.weight(.semibold)).lineLimit(1)
-                        Text(list.missing.isEmpty ? "\(list.entries.count) songs" : "\(list.entries.count) songs, \(list.missing.count) not found")
+                        Text(list.summary)
                             .font(.caption).foregroundStyle(.secondary).lineLimit(1)
                     }
                     .contentShape(.rect)
@@ -198,7 +198,7 @@ struct PlaylistView: View {
                         .listRowBackground(Color.clear)
                 }
                 if !list.missing.isEmpty {
-                    Section("Not found yet") {
+                    Section(list.missing.allSatisfy { $0.notFound == true } ? "Not on Apple Music" : "Waiting to be looked up") {
                         ForEach(list.missing) { entry in
                             VStack(alignment: .leading) {
                                 Text(entry.reference.title)
@@ -245,7 +245,7 @@ struct PlaylistView: View {
                     library.updatePlaylist(list.id) { if !$0.isLikedSongs { $0.appleID = id } }
                 }
                 offlineNote = "\(name) is in Apple's Music app. Open it there and tap the download arrow once. The songs then play here without a connection."
-            } catch { offlineNote = error.localizedDescription }
+            } catch { offlineNote = AppleMusic.explain(error) }
             isSaving = false
         }
     }

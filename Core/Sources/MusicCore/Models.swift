@@ -100,6 +100,8 @@ public struct PlaylistEntry: Codable, Hashable, Identifiable, Sendable {
     public var reference: SongReference
     /// True for songs added by hand in this app, so a sync keeps them.
     public var addedHere: Bool?
+    /// True once Apple Music was asked and doesn't have it. Songs not asked about yet are still waiting.
+    public var notFound: Bool?
 
     public init(id: UUID = UUID(), trackID: UUID? = nil, reference: SongReference, addedHere: Bool? = nil) {
         self.addedHere = addedHere
@@ -139,6 +141,20 @@ public struct Playlist: Codable, Hashable, Identifiable, Sendable {
     }
 
     public var missing: [PlaylistEntry] { entries.filter { $0.trackID == nil } }
+
+    /// Such as "100 songs, 3 waiting, 1 not found".
+    public var summary: String {
+        let absent = missing.count { $0.notFound == true }, waiting = missing.count - absent
+        return ["\(entries.count) songs", waiting > 0 ? "\(waiting) waiting" : nil, absent > 0 ? "\(absent) not found" : nil]
+            .compactMap { $0 }.joined(separator: ", ")
+    }
+
+    /// Takes on an imported list's songs and order. Songs already found stay found, and songs only in this list stay on top.
+    public mutating func merge(_ imported: [PlaylistEntry]) {
+        let known = Dictionary(entries.map { ($0.reference, $0) }, uniquingKeysWith: { a, _ in a })
+        let references = Set(imported.map(\.reference))
+        entries = entries.filter { !references.contains($0.reference) } + imported.map { known[$0.reference] ?? $0 }
+    }
 }
 
 /// One listen inside this app (or one row of the user's own Spotify history file).

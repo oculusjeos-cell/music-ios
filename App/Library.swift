@@ -39,12 +39,22 @@ final class Library {
         }
         byID = Dictionary(saved.tracks.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
         if loadError == nil, likedList == nil { saved.playlists.insert(Playlist(name: "Liked Songs", isLikedSongs: true), at: 0) }
+        joinLikedSongs()
     }
 
     var allTracks: [Track] { saved.tracks }
     var tracks: [Track] { saved.tracks.filter(\.inLibrary) }
     var playlists: [Playlist] { saved.playlists }
     var events: [PlayEvent] { saved.events }
+    /// Liked songs from Spotify belong in the one Liked Songs list. Login imports stay apart, because they must be removable.
+    func joinLikedSongs() {
+        guard let home = saved.playlists.firstIndex(where: { $0.isLikedSongs && $0.origin == .local }) else { return }
+        for list in saved.playlists where list.isLikedSongs && list.origin == .spotifyFile {
+            saved.playlists[home].merge(list.entries)
+        }
+        saved.playlists.removeAll { $0.isLikedSongs && $0.origin == .spotifyFile }
+    }
+
     private var likedList: Playlist? { saved.playlists.first { $0.isLikedSongs && $0.origin == .local } }
 
     func url(for track: Track) -> URL? { track.localFile.map { songsFolder.appending(path: $0) } }
@@ -155,6 +165,23 @@ final class Library {
     }
 
     // MARK: Playlists
+
+    func markNotFound(_ reference: SongReference) {
+        for list in saved.playlists.indices {
+            for entry in saved.playlists[list].entries.indices where saved.playlists[list].entries[entry].trackID == nil && saved.playlists[list].entries[entry].reference == reference {
+                saved.playlists[list].entries[entry].notFound = true
+            }
+        }
+        save()
+    }
+
+    /// A new import asks about songs again, since Apple Music keeps adding music.
+    func clearNotFound() {
+        for list in saved.playlists.indices {
+            for entry in saved.playlists[list].entries.indices { saved.playlists[list].entries[entry].notFound = nil }
+        }
+        save()
+    }
 
     func isLiked(_ id: UUID) -> Bool {
         saved.playlists.contains { $0.isLikedSongs && $0.entries.contains { $0.trackID == id } }
@@ -307,6 +334,7 @@ final class Library {
         for track in ids.prefix(4) { log(PlayEvent(trackID: track.id, date: Date(timeIntervalSinceNow: -90_000), heard: 1, skipped: false)) }
         let list = addPlaylist(Playlist(name: "Late Drives", origin: .spotifyFile))
         for track in ids.prefix(5) { append(track, to: list.id) }
-        updatePlaylist(list.id) { $0.entries.append(PlaylistEntry(reference: SongReference(title: "Missing One", artist: "Nobody"))) }
+        updatePlaylist(list.id) { $0.entries.append(PlaylistEntry(reference: SongReference(title: "Missing One", artist: "Nobody")))
+            $0.entries[$0.entries.count - 1].notFound = true }
     }
 }

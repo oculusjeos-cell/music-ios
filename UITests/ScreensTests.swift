@@ -65,6 +65,7 @@ final class ScreensTests: XCTestCase {
         XCTAssertTrue(app.buttons["retryImport"].waitForExistence(timeout: 30))
         XCTAssertTrue(app.staticTexts["Liked Songs"].exists)
         XCTAssertFalse(app.buttons["spotifyLogin"].exists)
+        XCTAssertTrue(app.buttons["Share report"].waitForExistence(timeout: 30))
         snap("13-failed-lookup")
     }
 
@@ -85,8 +86,9 @@ final class ScreensTests: XCTestCase {
         apple.tap()
         XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@", "Asking your iPhone")).firstMatch.waitForExistence(timeout: 5))
         snap("12-apple-asking")
-        let page = app.webViews.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "Apple Account")).firstMatch
-        XCTAssertTrue(page.waitForExistence(timeout: 40))
+        // Apple's page puts the cursor in its email field, which opens the keyboard.
+        XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 40))
+        sleep(2)
         snap("12-apple-login")
     }
 

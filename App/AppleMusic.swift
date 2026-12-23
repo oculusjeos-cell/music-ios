@@ -30,7 +30,7 @@ enum AppleMusic {
             default: "Apple isn't accepting beatsnav yet. MusicKit may be switched off for it on Apple's developer site."
             }
         case is URLError: "There was a connection problem. Check your internet and try again."
-        default: "Apple Music gave an error. Try again in a minute."
+        default: (error as NSError).domain.contains("Music") ? "Apple Music gave an error. Try again in a minute." : error.localizedDescription
         }
         var codes: [String] = [], next: NSError? = error as NSError
         while let current = next, codes.count < 4 {

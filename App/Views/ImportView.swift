@@ -101,7 +101,10 @@ struct ImportStatus: View {
         } else if importer.isUnfinished {
             VStack(alignment: .leading, spacing: 12) {
                 Text(importer.message ?? "Some imported songs still need to be looked up.").font(.subheadline)
-                Button("Try again") { importer.findSongs() }.buttonStyle(.borderedProminent).accessibilityIdentifier("retryImport")
+                HStack(spacing: 16) {
+                    Button("Try again") { importer.findSongs() }.buttonStyle(.borderedProminent).accessibilityIdentifier("retryImport")
+                    ReportButton().font(.subheadline)
+                }
             }
             .padding(16).frame(maxWidth: .infinity, alignment: .leading)
             .background(.white.opacity(0.1), in: .rect(cornerRadius: 16))

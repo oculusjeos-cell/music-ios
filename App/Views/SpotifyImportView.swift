@@ -80,7 +80,9 @@ final class SpotifyWebSession: NSObject {
     private(set) var stage = Stage.opening
     private(set) var accountName: String?
     private(set) var detail: String?
-    private(set) var problem: String?
+    private(set) var problem: String? {
+        didSet { if let problem { DiagnosticLog.failed("Spotify import at \(stage)", CocoaError(.featureUnsupported, userInfo: [NSLocalizedDescriptionKey: problem])) } }
+    }
     private(set) var playlists: [ImportedPlaylist]?
 
     /// A window opened by the sign-in page.

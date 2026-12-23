@@ -19,6 +19,11 @@ struct SettingsView: View {
                 Text("Apple Music plays at the quality set in Settings, Apps, Music, Audio Quality. Turn on Lossless there. The player shows what you're really hearing. Bluetooth headphones can't carry lossless.")
             }
             Section {
+                ReportButton()
+            } header: { Text("Help fix problems") } footer: {
+                Text("Says what failed and why. It holds no logins, names or songs, and nothing is sent until you share it.")
+            }
+            Section {
                 Button("Reset what it learned", role: .destructive) { confirmsReset = true }
                 if spotify.isConnected { Button("Disconnect Spotify", role: .destructive) { confirmsDisconnect = true } }
             } footer: { Text("\(library.events.count) plays and skips learned. They stay on this phone.") }

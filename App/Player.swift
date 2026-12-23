@@ -17,6 +17,12 @@ final class Player: NSObject {
     /// What is really being heard, such as "Lossless".
     private(set) var liveQuality: String?
     var errorMessage: String?
+
+    private func fail(_ error: Error, _ start: String = "") {
+        errorMessage = start + AppleMusic.explain(error)
+        DiagnosticLog.failed("playing", error)
+    }
+
     /// Keeps the music going with picks when a list ends.
     var autoplay = UserDefaults.standard.object(forKey: "autoplay") as? Bool ?? true {
         didSet { UserDefaults.standard.set(autoplay, forKey: "autoplay") }
@@ -69,7 +75,7 @@ final class Player: NSObject {
         } else if isPlaying {
             apple.pause()
         } else {
-            Task { do { try await apple.play() } catch { errorMessage = error.localizedDescription } }
+            Task { do { try await apple.play() } catch { fail(error) } }
         }
     }
 
@@ -189,7 +195,7 @@ final class Player: NSObject {
         } catch {
             isPlaying = false
             isLoading = false
-            errorMessage = "Couldn't play \(track.title). \(error.localizedDescription)"
+            fail(error, "Couldn't play \(track.title). ")
         }
     }
 
@@ -224,7 +230,7 @@ final class Player: NSObject {
             appleBatch = []
             isLoading = false
             isPlaying = false
-            errorMessage = error.localizedDescription
+            fail(error)
         }
     }
 

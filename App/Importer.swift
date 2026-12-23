@@ -27,7 +27,7 @@ final class Importer {
         self.library = library
         // Imports from before this was saved count as unfinished if songs are missing.
         isUnfinished = UserDefaults.standard.object(forKey: "unfinishedImport") as? Bool
-            ?? library.playlists.contains { $0.origin == .spotifyFile && !$0.missing.isEmpty }
+            ?? library.playlists.contains { !$0.missing.isEmpty }
     }
 
     /// Brings in the user's Apple Music library. After the first time it repeats by itself when the app opens.
@@ -102,6 +102,9 @@ final class Importer {
                 library.addPlaylist(Playlist(name: list.name, origin: origin, isLikedSongs: list.isLikedSongs, entries: entries))
             }
         }
+        library.joinLikedSongs()
+        library.clearNotFound()
+        DiagnosticLog.note("imported \(imported.count) lists, songs in each: \(imported.map(\.songs.count).prefix(60))")
     }
 
     /// Logs in if needed, then brings in every playlist and the liked songs.
@@ -134,12 +137,13 @@ final class Importer {
         message = error is CancellationError
             ? "Stopped. You can pick this up again any time."
             : "Your playlists are saved, but their songs couldn't be looked up. " + AppleMusic.explain(error)
+        if !(error is CancellationError) { DiagnosticLog.failed("song lookup, \(done) of \(total) done", error) }
     }
 
     private func run() async {
         library.rematchMissing()
         var seen = Set<SongReference>()
-        var wanted = library.playlists.flatMap(\.missing).map(\.reference).filter { seen.insert($0).inserted }
+        var wanted = library.playlists.flatMap(\.missing).filter { $0.notFound != true }.map(\.reference).filter { seen.insert($0).inserted }
         done = 0
         total = wanted.count
         var missed = 0
@@ -169,7 +173,7 @@ final class Importer {
             do {
                 let found = try await findGroup(group)
                 for (reference, track) in found {
-                    guard let track else { missed += 1; continue }
+                    guard let track else { missed += 1; library.markNotFound(reference); continue }
                     var saved = track
                     saved.inLibrary = true
                     let stored = library.add(saved)
@@ -183,6 +187,7 @@ final class Importer {
         }
         addHistory()
         isUnfinished = false
+        DiagnosticLog.note("looked up \(total) songs, \(missed) not found")
         message = missed == 0 ? "All songs found." : "\(missed) songs weren't found on Apple Music. They're marked in your playlists."
     }
 

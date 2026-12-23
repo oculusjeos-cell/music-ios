@@ -44,6 +44,7 @@ final class AppModel {
 
     func start() async {
         guard !ProcessInfo.processInfo.arguments.contains("-uitest") else { return }
+        DiagnosticLog.note("opened, \(library.tracks.count) songs, \(library.playlists.count) lists, \(library.playlists.map(\.missing.count).reduce(0, +)) missing")
         await importer.syncIfNeeded()
         importer.continueIfNeeded()
         await AppleMusic.refreshDownloads(in: library)

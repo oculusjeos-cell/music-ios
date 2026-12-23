@@ -294,3 +294,24 @@ final class ExportifyTests: XCTestCase {
         XCTAssertThrowsError(try ExportifyFile.read(Data(repeating: 0, count: 100)))
     }
 }
+
+final class LogTextTests: XCTestCase {
+    func testRemovesPrivateDetails() {
+        let line = LogText.clean("Error Domain=ICErrorDomain Code=-8200 url: https://api.example.com/v1/search?term=x&code=abc, user a.b@mail.com token=abc123 id 1234567890 \(String(repeating: "aB3", count: 20)).sig")
+        XCTAssertEqual(line, "Error Domain=ICErrorDomain Code=-8200 url: https://api.example.com/v1/search?[cut] user [email] token=[cut] id [number] [long]")
+    }
+}
+
+final class LikedSongsTests: XCTestCase {
+    func testMergeKeepsFoundSongsAndOwnLikes() {
+        let a = SongReference(title: "A", artist: "X"), b = SongReference(title: "B", artist: "X"), mine = SongReference(title: "Mine", artist: "X")
+        let id = UUID()
+        var liked = Playlist(name: "Liked Songs", isLikedSongs: true, entries: [PlaylistEntry(trackID: UUID(), reference: mine), PlaylistEntry(trackID: id, reference: a)])
+        liked.merge([PlaylistEntry(reference: b), PlaylistEntry(reference: a)])
+        XCTAssertEqual(liked.entries.map(\.reference), [mine, b, a])
+        XCTAssertEqual(liked.entries[2].trackID, id)
+        XCTAssertEqual(liked.summary, "3 songs, 1 waiting")
+        liked.entries[1].notFound = true
+        XCTAssertEqual(liked.summary, "3 songs, 1 not found")
+    }
+}
