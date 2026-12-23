@@ -32,6 +32,7 @@ final class ScreensTests: XCTestCase {
         snap("7-playlist")
 
         app.tabBars.buttons["Search"].tap()
+        XCTAssertTrue(app.searchFields.firstMatch.waitForExistence(timeout: 10))
         XCTAssertTrue(app.buttons["Indie"].waitForExistence(timeout: 10))
         snap("8-search")
 

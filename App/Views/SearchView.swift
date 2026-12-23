@@ -53,7 +53,7 @@ struct SearchView: View {
             }
         }
         .navigationTitle("Search")
-        .searchable(text: $text, prompt: "Songs and artists")
+        .searchable(text: $text, placement: .navigationBarDrawer(displayMode: .always), prompt: "Songs and artists")
         .task(id: text) {
             guard !text.isEmpty else { results = []; return }
             try? await Task.sleep(for: .milliseconds(350))

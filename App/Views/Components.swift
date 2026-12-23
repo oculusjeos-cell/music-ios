@@ -231,7 +231,7 @@ struct PlayButtons: View {
     var body: some View {
         HStack(spacing: 12) {
             Button { player.setShuffle(false); player.play(tracks) } label: {
-                Label("Play", systemImage: "play.fill").frame(maxWidth: .infinity)
+                Label { Text("Play") } icon: { Image(systemName: "play.fill").foregroundStyle(.white) }.frame(maxWidth: .infinity)
             }
             .buttonStyle(.borderedProminent)
             Button { player.setShuffle(true); player.play(tracks, startingAt: Int.random(in: tracks.indices)) } label: {

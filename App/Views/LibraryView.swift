@@ -36,7 +36,7 @@ struct LibraryView: View {
             .padding()
         }
         .navigationTitle("Library")
-        .searchable(text: $filter, prompt: "Find in \(shelf.rawValue.lowercased())")
+        .searchable(text: $filter, placement: .navigationBarDrawer(displayMode: .automatic), prompt: "Find in \(shelf.rawValue.lowercased())")
         .toolbar {
             Menu("Add", systemImage: "plus") {
                 Button("Import music", systemImage: "square.and.arrow.down") { showsImport = true }
@@ -60,18 +60,18 @@ struct LibraryView: View {
         ScrollView(.horizontal) {
             HStack(spacing: 8) {
                 ForEach(Shelf.allCases, id: \.self) { item in chip(item.rawValue, isOn: shelf == item) { shelf = item } }
-                chip("Offline", icon: "arrow.down.circle.fill", isOn: offlineOnly) { offlineOnly.toggle() }
+                chip(nil, icon: "arrow.down.circle.fill", isOn: offlineOnly) { offlineOnly.toggle() }
             }
         }
         .scrollIndicators(.hidden).scrollClipDisabled()
         .sensoryFeedback(.selection, trigger: shelf)
     }
 
-    private func chip(_ title: String, icon: String? = nil, isOn: Bool, action: @escaping () -> Void) -> some View {
+    private func chip(_ title: String?, icon: String? = nil, isOn: Bool, action: @escaping () -> Void) -> some View {
         Button { withAnimation(.snappy) { action() } } label: {
             HStack(spacing: 5) {
                 if let icon { Image(systemName: icon) }
-                Text(title)
+                if let title { Text(title) }
             }
             .font(.subheadline.weight(.semibold))
             .foregroundStyle(isOn ? .black : .white)
@@ -79,6 +79,7 @@ struct LibraryView: View {
             .background(isOn ? Color.white : Color.white.opacity(0.12), in: .capsule)
         }
         .buttonStyle(.plain)
+        .accessibilityLabel(title ?? "Offline only")
         .accessibilityAddTraits(isOn ? .isSelected : [])
     }
 
