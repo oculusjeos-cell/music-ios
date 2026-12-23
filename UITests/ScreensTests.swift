@@ -80,6 +80,10 @@ final class ScreensTests: XCTestCase {
         snap("11-spotify-login")
         XCTAssertTrue(reached)
 
+        // The page is ready for taps once the note under it shows and its scripts have settled.
+        XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@", "This is Spotify")).firstMatch.waitForExistence(timeout: 30))
+        sleep(4)
+
         // iOS tries its own sheet first, and without an Apple account it falls back to Apple's page.
         let apple = app.webViews.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@", "Continue with Apple")).firstMatch
         XCTAssertTrue(apple.waitForExistence(timeout: 30))
