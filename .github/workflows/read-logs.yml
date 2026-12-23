@@ -1,0 +1,11 @@
+name: Read problem reports
+# Prints the encrypted reports the app sent. Only the private key, kept outside this repository, opens them.
+on:
+  workflow_dispatch:
+permissions: {}
+jobs:
+  read:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - run: curl --fail --silent --show-error --max-time 60 'https://ntfy.sh/bn-c6fae4b94d600c835646bde4/json?poll=1&since=all' | jq -r 'select(.event == "message") | "REPORT \(.time) \(.message)"'

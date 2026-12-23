@@ -5,6 +5,8 @@ struct SettingsView: View {
     @Environment(Player.self) private var player
     @Environment(SpotifyLogin.self) private var spotify
     @State private var confirmsReset = false
+    @State private var sendsLogs = DiagnosticLog.isOn
+    @State private var sendResult: String?
     @State private var confirmsDisconnect = false
 
     var body: some View {
@@ -19,15 +21,25 @@ struct SettingsView: View {
                 Text("Apple Music plays at the quality set in Settings, Apps, Music, Audio Quality. Turn on Lossless there. The player shows what you're really hearing. Bluetooth headphones can't carry lossless.")
             }
             Section {
+                Toggle("Send problem reports", isOn: $sendsLogs)
+                Button(sendResult ?? "Send a report now") {
+                    sendResult = "Sending"
+                    Task {
+                        await DiagnosticLog.checkAppleMusic()
+                        do { try await DiagnosticLog.send(); sendResult = "Sent" } catch { sendResult = "Couldn't send. Tap to try again." }
+                    }
+                }
+                .disabled(sendResult == "Sending")
                 ReportButton()
             } header: { Text("Help fix problems") } footer: {
-                Text("Says what failed and why. It holds no logins, names or songs, and nothing is sent until you share it.")
+                Text("When something fails, beatsnav sends an encrypted report through ntfy.sh. It holds no logins, names or songs.")
             }
             Section {
                 Button("Reset what it learned", role: .destructive) { confirmsReset = true }
                 if spotify.isConnected { Button("Disconnect Spotify", role: .destructive) { confirmsDisconnect = true } }
             } footer: { Text("\(library.events.count) plays and skips learned. They stay on this phone.") }
         }
+        .onChange(of: sendsLogs) { DiagnosticLog.isOn = sendsLogs }
         .navigationTitle("Settings")
         .confirmationDialog("Forget all plays, skips and blocked songs?", isPresented: $confirmsReset, titleVisibility: .visible) {
             Button("Reset", role: .destructive) { library.resetTaste() }

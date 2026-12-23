@@ -1,21 +1,43 @@
+import CryptoKit
 import Foundation
 import MusicCore
 import MusicKit
 import OSLog
 import SwiftUI
 
-/// What went wrong, ready to share in one tap. It never leaves the phone by itself. Holds no names, songs, logins or tokens.
+/// What went wrong, sent to the developer by itself so nobody has to describe it. Holds no names, songs, logins or tokens.
+/// It is encrypted on the phone and only the developer's private key, which is not in this app or its source, opens it.
+/// The mailbox (ntfy.sh) is public, so without that key it holds only noise, and it forgets messages after 12 hours.
 @MainActor
 enum DiagnosticLog {
+    private static let mailbox = URL(string: "https://ntfy.sh/bn-c6fae4b94d600c835646bde4")!
+    private static let developerKey = "++qFbvTMIfx00LBIH8shMFM5aS0opOSMeAvpSSCKURU="
     private static let started = Date()
+    private static let isTest = ProcessInfo.processInfo.arguments.contains("-uitest") && !ProcessInfo.processInfo.arguments.contains("-sends")
+    private static var pending: Task<Void, Never>?
     private static var lines: [String] = []
+
+    static var isOn: Bool {
+        get { UserDefaults.standard.object(forKey: "sendsLogs") as? Bool ?? true }
+        set { UserDefaults.standard.set(newValue, forKey: "sendsLogs") }
+    }
 
     static func note(_ text: String) {
         lines.append("\(Date().formatted(.iso8601)) \(LogText.clean(text))")
         if lines.count > 120 { lines.removeFirst(lines.count - 120) }
     }
 
-    static func failed(_ step: String, _ error: Error) { note("FAILED \(step): \(describe(error))") }
+    /// Notes a failure and sends the log a few seconds later, so that failures close together travel as one.
+    static func failed(_ step: String, _ error: Error) {
+        note("FAILED \(step): \(describe(error))")
+        guard isOn, !isTest, pending == nil else { return }
+        pending = Task {
+            try? await Task.sleep(for: .seconds(4))
+            await checkAppleMusic()
+            try? await send()
+            pending = nil
+        }
+    }
 
     /// The whole chain of causes. Apple's outer error is often only "Unknown error".
     nonisolated static func describe(_ error: Error) -> String {
@@ -54,6 +76,31 @@ enum DiagnosticLog {
         let header = "beatsnav \(info["CFBundleVersion"] ?? "?"), iOS \(UIDevice.current.systemVersion), \(model)"
         let system = await systemLines()
         return ([header] + lines + (system.isEmpty ? [] : ["system:"] + system)).joined(separator: "\n")
+    }
+
+    static func send() async throws {
+        guard !isTest else { return }
+        var kept = await text().components(separatedBy: "\n")
+        // One message holds 4096 characters. The first line names the build, and the newest lines matter most.
+        var message = try seal(kept.joined(separator: "\n"))
+        while message.count > 4096, kept.count > 2 {
+            kept.removeSubrange(1...max(1, kept.count / 8))
+            message = try seal(kept.joined(separator: "\n"))
+        }
+        var request = URLRequest(url: mailbox)
+        request.httpMethod = "POST"
+        request.httpBody = Data(message.utf8)
+        let (_, response) = try await URLSession.shared.data(for: request)
+        guard (response as? HTTPURLResponse)?.statusCode == 200 else { throw URLError(.badServerResponse) }
+    }
+
+    private static func seal(_ text: String) throws -> String {
+        let key = try Curve25519.KeyAgreement.PublicKey(rawRepresentation: Data(base64Encoded: developerKey)!)
+        let once = Curve25519.KeyAgreement.PrivateKey()
+        let secret = try once.sharedSecretFromKeyAgreement(with: key)
+            .hkdfDerivedSymmetricKey(using: SHA256.self, salt: once.publicKey.rawRepresentation, sharedInfo: Data("beatsnav-log".utf8), outputByteCount: 32)
+        let packed = try (Data(text.utf8) as NSData).compressed(using: .zlib) as Data
+        return try (once.publicKey.rawRepresentation + ChaChaPoly.seal(packed, using: secret).combined).base64EncodedString()
     }
 
     private static var model: String {

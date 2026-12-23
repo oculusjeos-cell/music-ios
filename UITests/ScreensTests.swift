@@ -69,6 +69,19 @@ final class ScreensTests: XCTestCase {
         snap("13-failed-lookup")
     }
 
+    /// Sends a real report, which proves the mailbox and the encryption work.
+    func testReportIsSent() {
+        let app = XCUIApplication()
+        app.launchArguments = ["-uitest", "-sends"]
+        app.launch()
+        app.buttons["Settings"].tap()
+        let send = app.buttons["Send a report now"]
+        XCTAssertTrue(send.waitForExistence(timeout: 10))
+        send.tap()
+        XCTAssertTrue(app.buttons["Sent"].waitForExistence(timeout: 40))
+        snap("14-settings")
+    }
+
     /// Opens the real login. Reaching Spotify's page proves the import page still loads and its button still works.
     func testSpotifyLoginOpens() {
         let app = XCUIApplication()
