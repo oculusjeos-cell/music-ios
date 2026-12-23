@@ -92,7 +92,10 @@ workflows:
             -resultBundlePath UI.xcresult -parallel-testing-enabled NO CODE_SIGNING_ALLOWED=NO test > ui.log 2>&1; ui=$?
           mkdir -p shots
           xcrun xcresulttool export attachments --path UI.xcresult --output-path shots >/dev/null 2>&1
+          # How iOS handled the sign-in windows.
+          xcrun simctl spawn "$udid" log show --last 15m --info --predicate 'subsystem == "com.apple.WebKit" AND category == "AppSSO"' > sso.log 2>&1
           clear 2>/dev/null; echo "RESULT core=$core ui=$ui"
           grep -E "error: |Executed" core.log ui.log | tail -15
+          grep -E "SOAuthorization" sso.log | cut -c1-260 | head -60
           SHOT_SIZE=560 SHOT_LINE=200000 python3 scripts/print-shots.py shots
           exit 1

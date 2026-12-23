@@ -17,16 +17,21 @@ struct SpotifyImportView: View {
             ZStack {
                 WebPage(webView: session.webView).opacity(coversPage ? 0 : 1).allowsHitTesting(!coversPage)
                 if coversPage { progress }
+                if let popup = session.popup { WebPage(webView: popup).id(ObjectIdentifier(popup)) }
             }
             .safeAreaInset(edge: .bottom) {
-                if session.stage == .signIn, !showsPage {
-                    Text("This is Spotify's own page. Sign in with your email, or have Spotify email you a code. The Google button doesn't work inside apps.")
+                if session.stage == .signIn, !showsPage, session.popup == nil {
+                    Text("This is Spotify's own page. Sign in with Apple or your email. Google doesn't allow its button inside apps.")
                         .font(.footnote).foregroundStyle(.secondary).multilineTextAlignment(.center)
                         .padding(12).frame(maxWidth: .infinity).background(.bar)
                 }
             }
             .navigationTitle("Spotify").navigationBarTitleDisplayMode(.inline)
-            .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } } }
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    if session.popup == nil { Button("Cancel") { dismiss() } } else { Button("Back") { session.closePopup() } }
+                }
+            }
         }
         .interactiveDismissDisabled()
         .onAppear { session.start() }
@@ -76,6 +81,9 @@ final class SpotifyWebSession: NSObject {
     private(set) var problem: String?
     private(set) var playlists: [ImportedPlaylist]?
 
+    /// The small window that Apple's and Facebook's sign-in open from Spotify's page.
+    private(set) var popup: WKWebView?
+
     @ObservationIgnored let webView = WKWebView()
     @ObservationIgnored private var watcher: Task<Void, Never>?
     @ObservationIgnored private var file: URL?
@@ -83,10 +91,14 @@ final class SpotifyWebSession: NSObject {
     override init() {
         super.init()
         webView.navigationDelegate = self
+        webView.uiDelegate = self
     }
+
+    func closePopup() { popup = nil }
 
     func start() {
         problem = nil
+        popup = nil
         stage = .opening
         webView.load(URLRequest(url: URL(string: "https://\(Self.host)/")!))
     }
@@ -139,6 +151,22 @@ final class SpotifyWebSession: NSObject {
             export: !error && press('#playlists th.export button', pressExport),
         };
         """
+}
+
+extension SpotifyWebSession: WKUIDelegate {
+    // Without this, a web view silently drops every window a page opens, which left "Continue with Apple" doing nothing.
+    // The new view must use the given configuration, so that it can hand the result back to Spotify's page.
+    func webView(_ webView: WKWebView, createWebViewWith configuration: WKWebViewConfiguration, for action: WKNavigationAction,
+                 windowFeatures: WKWindowFeatures) -> WKWebView? {
+        let opened = WKWebView(frame: webView.bounds, configuration: configuration)
+        opened.uiDelegate = self
+        popup = opened
+        return opened
+    }
+
+    func webViewDidClose(_ webView: WKWebView) {
+        if webView === popup { closePopup() }
+    }
 }
 
 extension SpotifyWebSession: WKNavigationDelegate, WKDownloadDelegate {

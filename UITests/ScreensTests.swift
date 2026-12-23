@@ -67,6 +67,22 @@ final class ScreensTests: XCTestCase {
         let reached = app.webViews.textFields.firstMatch.waitForExistence(timeout: 60)
         snap("11-spotify-login")
         XCTAssertTrue(reached)
+
+        // Each button must lead somewhere. The picture shows where.
+        for name in ["Apple", "Facebook"] {
+            let button = app.webViews.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@", "Continue with \(name)")).firstMatch
+            XCTAssertTrue(button.waitForExistence(timeout: 30), name)
+            button.tap()
+            let left = expectation(for: NSPredicate(format: "exists == false OR isHittable == false"), evaluatedWith: button)
+            XCTAssertEqual(XCTWaiter.wait(for: [left], timeout: 25), .completed, name)
+            sleep(6)
+            snap("12-\(name.lowercased())-login")
+            if name == "Apple" {
+                app.terminate()
+                app.launch()
+                app.buttons["spotifyLogin"].tap()
+            }
+        }
     }
 
     private func snap(_ name: String) {
