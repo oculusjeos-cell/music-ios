@@ -140,7 +140,7 @@ final class Player: NSObject {
     func setShuffle(_ on: Bool) { queue.setShuffle(on); refreshAppleQueue() }
     func setRepeat(_ mode: RepeatMode) {
         queue.repeatMode = mode
-        if !appleBatch.isEmpty { apple.state.repeatMode = mode == .one ? .one : MusicPlayer.RepeatMode.none }
+        if !appleBatch.isEmpty { apple.state.repeatMode = mode == .one ? .one : MusicKit.MusicPlayer.RepeatMode.none }
         refreshAppleQueue()
     }
     func playNext(_ track: MusicCore.Track) { queue.playNext(track.id); refreshAppleQueue() }
@@ -268,10 +268,10 @@ final class Player: NSObject {
             guard !Task.isCancelled, queue.current == wanted.id else { return }
             guard let song = song(for: wanted) else { throw AppleMusic.Failure.notFound }
             let ahead = readyRun().dropFirst()
-            let entries = ([song] + ahead.map(\.song)).map { MusicPlayer.Queue.Entry($0) }
+            let entries = ([song] + ahead.map(\.song)).map { MusicKit.MusicPlayer.Queue.Entry($0) }
             appleBatch = zip(entries, [wanted.id] + ahead.map(\.track)).map { ($0.id, $1) }
             apple.queue = ApplicationMusicPlayer.Queue(entries, startingAt: entries[0])
-            apple.state.repeatMode = queue.repeatMode == .one ? .one : MusicPlayer.RepeatMode.none
+            apple.state.repeatMode = queue.repeatMode == .one ? .one : MusicKit.MusicPlayer.RepeatMode.none
             apple.state.shuffleMode = .off
             try await apple.play()
             guard !Task.isCancelled else { return }
@@ -339,7 +339,7 @@ final class Player: NSObject {
             let first = apple.queue.entries.index(after: index)
             let existing = apple.queue.entries[first...].map { trackID(of: $0) }
             guard let kept = QueueDiff.keep(existing: existing, wanted: wanted.map { Optional($0.track) }) else { return }
-            let added = wanted.dropFirst(kept).map { (track: $0.track, entry: MusicPlayer.Queue.Entry($0.song)) }
+            let added = wanted.dropFirst(kept).map { (track: $0.track, entry: MusicKit.MusicPlayer.Queue.Entry($0.song)) }
             let start = apple.queue.entries.index(first, offsetBy: kept)
             apple.queue.entries.replaceSubrange(start..<apple.queue.entries.endIndex, with: added.map(\.entry))
             let stay = Set(apple.queue.entries.map(\.id))
@@ -348,7 +348,7 @@ final class Player: NSObject {
     }
 
     /// Which of our songs a queue entry is. Apple can give an entry a new id, so its song is the second way to tell.
-    private func trackID(of entry: MusicPlayer.Queue.Entry) -> UUID? {
+    private func trackID(of entry: MusicKit.MusicPlayer.Queue.Entry) -> UUID? {
         if let known = appleBatch.first(where: { $0.entry == entry.id }) { return known.track }
         guard case .song(let song)? = entry.item else { return nil }
         let candidates = Set(appleBatch.map(\.track))
