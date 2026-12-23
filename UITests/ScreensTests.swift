@@ -9,7 +9,12 @@ final class ScreensTests: XCTestCase {
         app.launch()
         XCTAssertTrue(app.buttons["playMix"].waitForExistence(timeout: 30))
         XCTAssertTrue(app.staticTexts["Made for right now"].exists)
+        XCTAssertTrue(app.staticTexts["New from your artists"].exists)
         snap("1-home")
+        labeled("Overpass", in: app).tap()
+        XCTAssertTrue(labeled("Second Wind", in: app).waitForExistence(timeout: 10))
+        snap("1-release")
+        app.navigationBars.buttons.firstMatch.tap()
 
         app.tabBars.buttons["Library"].tap()
         XCTAssertTrue(app.staticTexts["Late Drives"].waitForExistence(timeout: 10))
@@ -41,9 +46,17 @@ final class ScreensTests: XCTestCase {
         app.buttons["playMix"].tap()
         XCTAssertTrue(app.alerts.buttons["OK"].waitForExistence(timeout: 15))
         app.alerts.buttons["OK"].tap()
+        XCTAssertTrue(app.descendants(matching: .any)["miniProgress"].firstMatch.exists)
+        snap("9-mini-player")
         app.buttons["miniPlayer"].tap()
         XCTAssertTrue(app.buttons["like"].waitForExistence(timeout: 10))
         snap("9-player")
+        app.buttons["Shuffle off"].tap()
+        XCTAssertTrue(app.buttons["Shuffle on"].waitForExistence(timeout: 5))
+        app.buttons["Lyrics"].tap()
+        XCTAssertTrue(app.buttons["And I am almost home"].waitForExistence(timeout: 5))
+        sleep(1)
+        snap("10-lyrics")
         app.buttons["Queue"].tap()
         XCTAssertTrue(app.staticTexts["Up next"].waitForExistence(timeout: 5))
         snap("10-queue")
@@ -107,6 +120,10 @@ final class ScreensTests: XCTestCase {
         XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 40))
         sleep(2)
         snap("12-apple-login")
+    }
+
+    private func labeled(_ text: String, in app: XCUIApplication) -> XCUIElement {
+        app.buttons.matching(NSPredicate(format: "label CONTAINS %@", text)).firstMatch
     }
 
     private func snap(_ name: String) {

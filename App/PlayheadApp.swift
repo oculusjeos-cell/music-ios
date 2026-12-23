@@ -12,10 +12,11 @@ struct PlayheadApp: App {
                 .environment(model.player)
                 .environment(model.importer)
                 .environment(model.spotify)
+                .environment(model.releases)
                 .preferredColorScheme(.dark)
                 .task { await model.start() }
                 .onChange(of: phase) { _, phase in
-                    if phase == .active, !ProcessInfo.processInfo.arguments.contains("-uitest") { model.player.catchUp(); Task { await model.importer.syncIfNeeded(); model.importer.continueIfNeeded() } }
+                    if phase == .active, !ProcessInfo.processInfo.arguments.contains("-uitest") { model.player.catchUp(); Task { await model.importer.syncIfNeeded(); model.importer.continueIfNeeded(); await model.releases.refresh(from: model.library) } }
                     if phase == .background { model.library.saveNow() }
                 }
         }
@@ -28,6 +29,7 @@ final class AppModel {
     let player: Player
     let importer: Importer
     let spotify = SpotifyLogin()
+    let releases = NewReleases()
 
     init() {
         let isUITest = ProcessInfo.processInfo.arguments.contains("-uitest")
@@ -48,6 +50,8 @@ final class AppModel {
         await importer.syncIfNeeded()
         importer.continueIfNeeded()
         await AppleMusic.refreshDownloads(in: library)
+        await player.warmUp()
+        await releases.refresh(from: library)
         await library.measureSound()
     }
 }

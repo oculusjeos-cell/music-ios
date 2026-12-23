@@ -38,6 +38,12 @@ final class Player: NSObject {
     @ObservationIgnored private var filePlayer: AVAudioPlayer?
     /// Songs in Apple's queue right now, by the id of their queue entry.
     @ObservationIgnored private var appleBatch: [(entry: String, track: UUID)] = []
+    /// Apple's versions of songs, looked up ahead of time so a tap plays right away.
+    @ObservationIgnored private var songs: [UUID: (libraryID: String?, song: Song)] = [:]
+    @ObservationIgnored private var fillTask: Task<Void, Never>?
+    @ObservationIgnored private var skipTask: Task<Void, Never>?
+    /// The song Apple's player was told to move to. Until it gets there, it still reports the old one.
+    @ObservationIgnored private var expected: (track: UUID, until: Date)?
     @ObservationIgnored private var watch: AnyCancellable?
     @ObservationIgnored private var ticker: Timer?
     @ObservationIgnored private var startedAt = Date()
@@ -57,8 +63,10 @@ final class Player: NSObject {
 
     // MARK: Controls
 
-    func play(_ tracks: [MusicCore.Track], startingAt index: Int = 0, reasons: [UUID: String] = [:]) {
+    /// `shuffle` nil keeps the shuffle button as the user left it.
+    func play(_ tracks: [MusicCore.Track], startingAt index: Int = 0, reasons: [UUID: String] = [:], shuffle: Bool? = nil) {
         logListen(skipped: true)
+        if let shuffle { queue.setShuffle(shuffle) }
         self.reasons = reasons
         queue.play(tracks.map(\.id), startingAt: index)
         load()
@@ -79,13 +87,49 @@ final class Player: NSObject {
         }
     }
 
-    func next() { logListen(skipped: true); step() }
+    func next() {
+        logListen(skipped: true)
+        topUp()
+        let held = neighbor(1)
+        queue.advance()
+        if let held, held == queue.current { moveApple(to: held, forward: true) } else { load() }
+    }
 
     func previous() {
-        if time > 4 { seek(to: 0); return }
+        if time > 4 || queue.history.isEmpty { seek(to: 0); return }
         logListen(skipped: true)
+        let held = neighbor(-1)
         queue.goBack()
-        load()
+        if let held, held == queue.current { moveApple(to: held, forward: false) } else { load() }
+    }
+
+    /// The song Apple's player holds right before or after the current one.
+    private func neighbor(_ step: Int) -> UUID? {
+        guard filePlayer == nil, !isLoading, let current = queue.current,
+              let index = appleBatch.lastIndex(where: { $0.track == current }), appleBatch.indices.contains(index + step) else { return nil }
+        return appleBatch[index + step].track
+    }
+
+    /// Moves within the songs Apple's player already holds, which starts them without a gap.
+    private func moveApple(to track: UUID, forward: Bool) {
+        time = 0
+        startedAt = Date()
+        isPlaying = true
+        expected = (track, Date(timeIntervalSinceNow: 4))
+        let before = skipTask
+        skipTask = Task {
+            await before?.value
+            guard !Task.isCancelled else { return }
+            do {
+                if forward { try await apple.skipToNextEntry() } else { try await apple.skipToPreviousEntry() }
+                if apple.state.playbackStatus != .playing { try await apple.play() }
+            } catch {
+                guard !Task.isCancelled else { return }
+                DiagnosticLog.note("move within queue: \(DiagnosticLog.describe(error))")
+                if queue.current == track { load() }
+            }
+        }
+        refreshAppleQueue()
     }
 
     func seek(to seconds: TimeInterval) {
@@ -94,7 +138,11 @@ final class Player: NSObject {
     }
 
     func setShuffle(_ on: Bool) { queue.setShuffle(on); refreshAppleQueue() }
-    func setRepeat(_ mode: RepeatMode) { queue.repeatMode = mode; refreshAppleQueue() }
+    func setRepeat(_ mode: RepeatMode) {
+        queue.repeatMode = mode
+        if !appleBatch.isEmpty { apple.state.repeatMode = mode == .one ? .one : MusicPlayer.RepeatMode.none }
+        refreshAppleQueue()
+    }
     func playNext(_ track: MusicCore.Track) { queue.playNext(track.id); refreshAppleQueue() }
     func addToQueue(_ track: MusicCore.Track) { queue.addToQueue(track.id); refreshAppleQueue() }
     func moveUpNext(from offset: Int, to target: Int) { queue.moveUpNext(from: offset, to: target); refreshAppleQueue() }
@@ -119,7 +167,7 @@ final class Player: NSObject {
     /// Starts an endless mix, near `seeds` if there are any.
     func startMix(seeds: [MusicCore.Track] = []) {
         let picks = library.recommender.picks(.init(count: 25, adventure: adventure, seeds: seeds.map(\.id)))
-        play(picks.compactMap { library.byID[$0.trackID] }, reasons: Dictionary(picks.map { ($0.trackID, $0.reason) }, uniquingKeysWith: { a, _ in a }))
+        play(picks.compactMap { library.byID[$0.trackID] }, reasons: Dictionary(picks.map { ($0.trackID, $0.reason) }, uniquingKeysWith: { a, _ in a }), shuffle: false)
     }
 
     // MARK: Moving through the queue
@@ -148,6 +196,10 @@ final class Player: NSObject {
 
     private func load() {
         loadTask?.cancel()
+        fillTask?.cancel()
+        skipTask?.cancel()
+        skipTask = nil
+        expected = nil
         filePlayer?.stop()
         filePlayer = nil
         appleBatch = []
@@ -162,7 +214,7 @@ final class Player: NSObject {
             playFile(track, url)
         } else {
             isLoading = true
-            loadTask = Task { await playApple(resumeAt: 0) }
+            loadTask = Task { await playApple() }
         }
         ticker = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated { self?.tick() }
@@ -207,58 +259,125 @@ final class Player: NSObject {
         return Array(ids.compactMap { library.byID[$0] }.prefix { $0.localFile == nil && $0.isOnAppleMusic })
     }
 
-    private func playApple(resumeAt: TimeInterval) async {
+    /// Starts the current song by itself, which is quick. The songs after it follow while it plays.
+    private func playApple() async {
         topUp()
         guard let wanted = current else { return }
         do {
-            let playable = try await AppleMusic.playable(appleRun())
+            try await lookUp([wanted])
             guard !Task.isCancelled, queue.current == wanted.id else { return }
-            guard playable.first?.track.id == wanted.id else { throw AppleMusic.Failure.notFound }
-            let entries = playable.map { MusicPlayer.Queue.Entry($0.song) }
-            appleBatch = zip(entries, playable).map { ($0.id, $1.track.id) }
+            guard let song = song(for: wanted) else { throw AppleMusic.Failure.notFound }
+            let ahead = readyRun().dropFirst()
+            let entries = ([song] + ahead.map(\.song)).map { MusicPlayer.Queue.Entry($0) }
+            appleBatch = zip(entries, [wanted.id] + ahead.map(\.track)).map { ($0.id, $1) }
             apple.queue = ApplicationMusicPlayer.Queue(entries, startingAt: entries[0])
             apple.state.repeatMode = queue.repeatMode == .one ? .one : MusicPlayer.RepeatMode.none
             apple.state.shuffleMode = .off
-            try await apple.prepareToPlay()
-            if resumeAt > 0 { apple.playbackTime = resumeAt }
-            guard !Task.isCancelled else { return }
             try await apple.play()
+            guard !Task.isCancelled else { return }
             isLoading = false
+            expected = (wanted.id, Date(timeIntervalSinceNow: 4))
             syncWithApple()
+            refreshAppleQueue()
         } catch {
             guard !Task.isCancelled else { return }
             appleBatch = []
             isLoading = false
             isPlaying = false
+            // Sample songs can't play, so screen tests show one that is part way through.
+            if ProcessInfo.processInfo.arguments.contains("-uitest") { time = 74 }
             fail(error)
         }
     }
 
-    /// Rebuilds Apple's list after the user changes what comes next.
+    private func song(for track: MusicCore.Track) -> Song? {
+        // A song downloaded since then has a new copy, which is the one that plays offline.
+        songs[track.id].flatMap { $0.libraryID == track.libraryID ? $0.song : nil }
+    }
+
+    private func lookUp(_ tracks: [MusicCore.Track]) async throws {
+        let unknown = tracks.filter { song(for: $0) == nil }
+        guard !unknown.isEmpty else { return }
+        for (track, song) in try await AppleMusic.playable(unknown) { songs[track.id] = (track.libraryID, song) }
+    }
+
+    /// The songs from the current one on that are looked up already, up to the first that isn't.
+    private func readyRun() -> [(track: UUID, song: Song)] {
+        var ready: [(track: UUID, song: Song)] = []
+        for track in appleRun() {
+            guard let song = song(for: track) else { break }
+            ready.append((track.id, song))
+        }
+        return ready
+    }
+
+    /// Looks up the whole library in the background after launch, so that any song starts right when it is tapped.
+    func warmUp() async {
+        guard MusicAuthorization.currentStatus == .authorized else { return }
+        let tracks = library.tracks.filter { $0.localFile == nil && $0.isOnAppleMusic }.prefix(3000)
+        for start in stride(from: 0, to: tracks.count, by: 100) {
+            do { try await lookUp(Array(tracks[start..<min(start + 100, tracks.count)])) } catch { return }
+            try? await Task.sleep(for: .milliseconds(300))
+        }
+    }
+
+    /// Brings Apple's list in line with ours while the song keeps playing. Only the songs after the current one are touched,
+    /// and only from the first that differs, so nothing is heard.
     private func refreshAppleQueue() {
-        guard !appleBatch.isEmpty, current != nil, appleRun().map(\.id) != appleBatch.map(\.track) else { return }
-        let position = apple.playbackTime, playing = isPlaying
-        guard playing else { appleBatch = []; return }
-        loadTask?.cancel()
-        loadTask = Task { await playApple(resumeAt: position) }
+        guard !appleBatch.isEmpty, current != nil else { return }
+        fillTask?.cancel()
+        fillTask = Task {
+            await skipTask?.value
+            guard !Task.isCancelled else { return }
+            topUp()
+            // Songs Apple can't play are left out. Ours passes over them when Apple's player moves on.
+            try? await lookUp(appleRun())
+            guard !Task.isCancelled, !isLoading, filePlayer == nil, let current = queue.current,
+                  let playing = apple.queue.currentEntry, trackID(of: playing) == current,
+                  let index = apple.queue.entries.firstIndex(where: { $0.id == playing.id }) else { return }
+            let wanted = appleRun().dropFirst().compactMap { track in song(for: track).map { (track: track.id, song: $0) } }
+            let first = apple.queue.entries.index(after: index)
+            let existing = apple.queue.entries[first...].map { trackID(of: $0) }
+            guard let kept = QueueDiff.keep(existing: existing, wanted: wanted.map { Optional($0.track) }) else { return }
+            let added = wanted.dropFirst(kept).map { (track: $0.track, entry: MusicPlayer.Queue.Entry($0.song)) }
+            let start = apple.queue.entries.index(first, offsetBy: kept)
+            apple.queue.entries.replaceSubrange(start..<apple.queue.entries.endIndex, with: added.map(\.entry))
+            let stay = Set(apple.queue.entries.map(\.id))
+            appleBatch = appleBatch.filter { stay.contains($0.entry) } + added.map { ($0.entry.id, $0.track) }
+        }
+    }
+
+    /// Which of our songs a queue entry is. Apple can give an entry a new id, so its song is the second way to tell.
+    private func trackID(of entry: MusicPlayer.Queue.Entry) -> UUID? {
+        if let known = appleBatch.first(where: { $0.entry == entry.id }) { return known.track }
+        guard case .song(let song)? = entry.item else { return nil }
+        let candidates = Set(appleBatch.map(\.track))
+        return songs.first { candidates.contains($0.key) && $0.value.song.id == song.id }?.key
     }
 
     private func syncWithApple() {
         guard filePlayer == nil, !appleBatch.isEmpty, !isLoading else { return }
-        let status = apple.state.playbackStatus
-        isPlaying = status == .playing
-        if isPlaying { appleHasPlayed = true }
-        switch apple.state.audioVariant {
-        case .lossless?: liveQuality = "Lossless"
-        case .highResolutionLossless?: liveQuality = "Hi-Res Lossless"
-        case .dolbyAtmos?: liveQuality = "Dolby Atmos"
-        case .dolbyAudio?: liveQuality = "Dolby Audio"
-        case .lossyStereo?: liveQuality = "Standard"
-        default: liveQuality = nil
+        let playing = apple.queue.currentEntry.flatMap { trackID(of: $0) }
+        if let goal = expected {
+            if playing == goal.track || Date() > goal.until { expected = nil; refreshAppleQueue() } else { return }
         }
+        let status = apple.state.playbackStatus
+        // Set only when they change, because each change redraws the screens that show them.
+        if isPlaying != (status == .playing) { isPlaying.toggle() }
+        if isPlaying { appleHasPlayed = true }
+        let quality: String? = switch apple.state.audioVariant {
+        case .lossless?: "Lossless"
+        case .highResolutionLossless?: "Hi-Res Lossless"
+        case .dolbyAtmos?: "Dolby Atmos"
+        case .dolbyAudio?: "Dolby Audio"
+        case .lossyStereo?: "Standard"
+        default: nil
+        }
+        if liveQuality != quality { liveQuality = quality }
 
-        if let entry = apple.queue.currentEntry, let playing = appleBatch.first(where: { $0.entry == entry.id })?.track, playing != queue.current {
+        if let playing, playing != queue.current {
             moved(to: playing)
+            refreshAppleQueue()
         } else if appleHasPlayed, queue.current == appleBatch.last?.track, status == .stopped || (status == .paused && nearEnd && apple.playbackTime < 1) {
             // Apple's batch ran out, so the next song is a file or a new batch.
             logListen(skipped: false, heardAll: true)
@@ -269,6 +388,9 @@ final class Player: NSObject {
     }
 
     private var nearEnd: Bool { current.map { $0.duration > 0 && time > $0.duration - 3 } ?? false }
+
+    /// Where the song is right now. Finer than `time`, for lyrics.
+    var livePosition: TimeInterval { filePlayer?.currentTime ?? (appleBatch.isEmpty || expected != nil ? time : apple.playbackTime) }
 
     private func moved(to track: UUID) {
         let elapsed = Date().timeIntervalSince(startedAt)

@@ -95,7 +95,7 @@ struct LibraryView: View {
                 }
                 .buttonStyle(.plain)
                 .contextMenu {
-                    Button("Play", systemImage: "play") { player.setShuffle(false); player.play(library.tracks(in: list)) }
+                    Button("Play", systemImage: "play") { player.play(library.tracks(in: list), shuffle: false) }
                     if !(list.isLikedSongs && list.origin == .local) {
                         Button("Delete playlist", systemImage: "trash", role: .destructive) { deleting = list }
                     }
@@ -125,7 +125,7 @@ struct LibraryView: View {
         if tracks.isEmpty { empty } else {
             PlayButtons(tracks: tracks)
             ForEach(Array(tracks.enumerated()), id: \.element.id) { index, track in
-                TrackRow(track: track) { player.setShuffle(false); player.play(tracks, startingAt: index) }
+                TrackRow(track: track) { player.play(tracks, startingAt: index) }
             }
         }
     }
@@ -144,12 +144,11 @@ struct GroupView: View {
 
     var body: some View {
         List {
-            CollectionHeader(title: group.name, subtitle: group.kind == .album ? group.artist : "\(group.tracks.count) songs", tracks: group.tracks) {
+            CollectionHeader(title: group.name, subtitle: group.kind == .album ? group.artist : "\(group.tracks.count.formatted()) songs", tracks: group.tracks) {
                 ArtView(track: group.tracks.first, size: 200, radius: group.kind == .artist ? 100 : 16)
             }
             ForEach(Array(group.tracks.enumerated()), id: \.element.id) { index, track in
                 TrackRow(track: track, note: group.kind == .artist ? track.album : nil) {
-                    player.setShuffle(false)
                     player.play(group.tracks, startingAt: index)
                 }
                 .listRowBackground(Color.clear)
@@ -187,17 +186,29 @@ struct PlaylistView: View {
     let id: UUID
     @State private var isSaving = false
     @State private var offlineNote: String?
+    @State private var filter = ""
+    @AppStorage("playlistOrder") private var order = Order.list
+    private enum Order: String, CaseIterable { case list = "Playlist order", title = "Title", artist = "Artist" }
+
+    private func arranged(_ tracks: [Track]) -> [Track] {
+        let shown = filter.isEmpty ? tracks : tracks.filter { "\($0.title) \($0.artist) \($0.album)".localizedCaseInsensitiveContains(filter) }
+        switch order {
+        case .list: return shown
+        case .title: return shown.sorted { $0.title.localizedStandardCompare($1.title) == .orderedAscending }
+        case .artist: return shown.sorted { ($0.artist.lowercased(), $0.album.lowercased(), $0.trackNumber ?? 999) < ($1.artist.lowercased(), $1.album.lowercased(), $1.trackNumber ?? 999) }
+        }
+    }
 
     var body: some View {
         if let list = library.playlist(id) {
-            let tracks = library.tracks(in: list)
+            let tracks = library.tracks(in: list), shown = arranged(tracks)
             List {
-                CollectionHeader(title: list.name, subtitle: summary(tracks), tracks: tracks) { PlaylistArt(list: list, size: 200, radius: 16) }
-                ForEach(Array(tracks.enumerated()), id: \.offset) { index, track in
-                    TrackRow(track: track) { player.setShuffle(false); player.play(tracks, startingAt: index) }
+                CollectionHeader(title: list.name, subtitle: summary(tracks), tracks: shown) { PlaylistArt(list: list, size: 200, radius: 16) }
+                ForEach(Array(shown.enumerated()), id: \.offset) { index, track in
+                    TrackRow(track: track) { player.play(shown, startingAt: index) }
                         .listRowBackground(Color.clear)
                 }
-                if !list.missing.isEmpty {
+                if !list.missing.isEmpty, filter.isEmpty {
                     Section(list.missing.allSatisfy { $0.notFound == true } ? "Not on Apple Music" : "Waiting to be looked up") {
                         ForEach(list.missing) { entry in
                             VStack(alignment: .leading) {
@@ -213,8 +224,10 @@ struct PlaylistView: View {
             .listStyle(.plain).scrollContentBackground(.hidden)
             .background { ArtBackdrop(track: tracks.first, reach: .center) }
             .navigationBarTitleDisplayMode(.inline)
+            .searchable(text: $filter, prompt: "Find in \(list.name)")
             .toolbar {
                 Menu("More", systemImage: "ellipsis") {
+                    Picker("Sort by", selection: $order) { ForEach(Order.allCases, id: \.self) { Text($0.rawValue).tag($0) } }
                     Button("Save offline", systemImage: "arrow.down.circle") { saveOffline(tracks, list) }
                         .disabled(isSaving || tracks.allSatisfy(\.isOffline))
                     Button("Start a mix from this", systemImage: "sparkles") { player.startMix(seeds: Array(tracks.shuffled().prefix(20))) }
@@ -231,7 +244,7 @@ struct PlaylistView: View {
 
     private func summary(_ tracks: [Track]) -> String {
         let minutes = Int(tracks.reduce(0) { $0 + $1.duration } / 60)
-        return "\(tracks.count) songs, " + (minutes < 60 ? "\(minutes) min" : "\(minutes / 60) hr \(minutes % 60) min")
+        return "\(tracks.count.formatted()) songs, " + (minutes < 60 ? "\(minutes) min" : "\(minutes / 60) hr \(minutes % 60) min")
     }
 
     private func saveOffline(_ tracks: [Track], _ list: Playlist) {

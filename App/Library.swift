@@ -5,7 +5,7 @@ import Observation
 /// Everything the user has: songs, playlists and listening history. Saved as one file on the phone.
 @MainActor @Observable
 final class Library {
-    private struct Saved: Codable {
+    private struct Saved: Codable, Sendable {
         var tracks: [Track] = []
         var playlists: [Playlist] = []
         var events: [PlayEvent] = []
@@ -43,7 +43,20 @@ final class Library {
     }
 
     var allTracks: [Track] { saved.tracks }
-    var tracks: [Track] { saved.tracks.filter(\.inLibrary) }
+    var tracks: [Track] {
+        // Comparing with the same array is instant, so this only filters again after a change.
+        let all = saved.tracks
+        if let kept = inLibraryCache, kept.all == all { return kept.result }
+        let result = all.filter(\.inLibrary)
+        inLibraryCache = (all, result)
+        return result
+    }
+    @ObservationIgnored private var inLibraryCache: (all: [Track], result: [Track])?
+    @ObservationIgnored private var albumCache: (all: [Track], result: [Group])?
+    @ObservationIgnored private var artistCache: (all: [Track], result: [Group])?
+    @ObservationIgnored private var mainArtists: [String: String] = [:]
+    @ObservationIgnored private var likedCache: (lists: [Playlist], ids: Set<UUID>)?
+    @ObservationIgnored private let writer = Writer()
     var playlists: [Playlist] { saved.playlists }
     var events: [PlayEvent] { saved.events }
     /// Liked songs from Spotify belong in the one Liked Songs list. Login imports stay apart, because they must be removable.
@@ -184,7 +197,11 @@ final class Library {
     }
 
     func isLiked(_ id: UUID) -> Bool {
-        saved.playlists.contains { $0.isLikedSongs && $0.entries.contains { $0.trackID == id } }
+        let lists = saved.playlists
+        if let kept = likedCache, kept.lists == lists { return kept.ids.contains(id) }
+        let ids = Set(lists.filter(\.isLikedSongs).flatMap { $0.entries.compactMap(\.trackID) })
+        likedCache = (lists, ids)
+        return ids.contains(id)
     }
 
     func toggleLike(_ track: Track) {
@@ -276,22 +293,59 @@ final class Library {
     }
 
     var albums: [Group] {
+        let all = tracks
+        if let kept = albumCache, kept.all == all { return kept.result }
+        let result = makeAlbums()
+        albumCache = (all, result)
+        return result
+    }
+
+    var artists: [Group] {
+        let all = tracks
+        if let kept = artistCache, kept.all == all { return kept.result }
+        let result = makeArtists()
+        artistCache = (all, result)
+        return result
+    }
+
+    private func makeAlbums() -> [Group] {
         Dictionary(grouping: tracks.filter { !$0.album.isEmpty }) { "\($0.album)|\(mainArtist($0))".lowercased() }.values
             .map { Group(kind: .album, name: $0[0].album, artist: mainArtist($0[0]), tracks: $0.sorted { ($0.trackNumber ?? 999, $0.title) < ($1.trackNumber ?? 999, $1.title) }) }
             .sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
     }
 
-    var artists: [Group] {
+    private func makeArtists() -> [Group] {
         Dictionary(grouping: tracks) { mainArtist($0).lowercased() }.values
             .map { Group(kind: .artist, name: mainArtist($0[0]), artist: "", tracks: $0.sorted { $0.title.localizedStandardCompare($1.title) == .orderedAscending }) }
             .sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
     }
 
     /// "A feat. B" and "A, B" are both filed under A.
-    private func mainArtist(_ track: Track) -> String {
+    func mainArtist(_ track: Track) -> String {
+        if let known = mainArtists[track.artist] { return known }
         // The comma in "Tyler, The Creator" is part of the name.
-        track.artist.replacingOccurrences(of: #", (?!The ).*$"#, with: "", options: .regularExpression)
+        let name = track.artist.replacingOccurrences(of: #", (?!The ).*$"#, with: "", options: .regularExpression)
             .replacingOccurrences(of: #"(?i)\s+(feat\.?|ft\.?)\s.*$"#, with: "", options: .regularExpression)
+        mainArtists[track.artist] = name
+        return name
+    }
+
+    /// The artists the user listens to most, each with one of their songs on Apple Music. Likes and full plays count, skips count against.
+    func topArtists(_ limit: Int) -> [(name: String, songID: String)] {
+        var score: [String: Double] = [:], song: [String: String] = [:]
+        for track in tracks {
+            let name = mainArtist(track)
+            score[name, default: 0] += isLiked(track.id) ? 2 : 1
+            if let id = track.appleID { song[name] = id }
+        }
+        for event in saved.events.suffix(3000) {
+            guard let track = byID[event.trackID] else { continue }
+            let name = mainArtist(track)
+            score[name, default: 0] += event.skipped ? -1 : 3
+            if song[name] == nil { song[name] = track.appleID }
+        }
+        return score.filter { $0.value > 0 }.sorted { ($0.value, $1.key) > ($1.value, $0.key) }
+            .compactMap { artist in song[artist.key].map { (artist.key, $0) } }.prefix(limit).map { $0 }
     }
 
     /// Songs played lately, newest first, each once.
@@ -312,13 +366,34 @@ final class Library {
         saveTask?.cancel()
         saveTask = Task { [weak self] in
             try? await Task.sleep(for: .seconds(1))
-            if !Task.isCancelled { self?.saveNow() }
+            guard !Task.isCancelled, let self, loadError == nil else { return }
+            // A big library takes a moment to write, which would make scrolling stutter if it happened here.
+            let copy = saved, target = file, writer = writer, turn = writer.nextTurn()
+            await Task.detached(priority: .utility) { writer.write(copy, to: target, turn: turn) }.value
         }
     }
 
     func saveNow() {
-        guard loadError == nil, let data = try? JSONEncoder().encode(saved) else { return }
-        try? data.write(to: file, options: .atomic)
+        guard loadError == nil else { return }
+        writer.write(saved, to: file, turn: writer.nextTurn())
+    }
+
+    /// Writes one save at a time, and never an older one over a newer one.
+    private final class Writer: @unchecked Sendable {
+        private let lock = NSLock()
+        private var issued = 0, written = 0
+
+        func nextTurn() -> Int {
+            lock.withLock { issued += 1; return issued }
+        }
+
+        func write(_ content: Saved, to file: URL, turn: Int) {
+            guard let data = try? JSONEncoder().encode(content) else { return }
+            lock.withLock {
+                guard turn > written else { return }
+                if (try? data.write(to: file, options: .atomic)) != nil { written = turn }
+            }
+        }
     }
 
     func loadSample() {

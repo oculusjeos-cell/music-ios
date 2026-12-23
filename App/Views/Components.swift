@@ -4,7 +4,7 @@ import SwiftUI
 /// Loads covers once and keeps them, along with the main color of each.
 @MainActor
 enum ArtStore {
-    final class Art {
+    final class Art: Sendable {
         let image: UIImage
         let color: Color
         init(image: UIImage, color: Color) { self.image = image; self.color = color }
@@ -12,25 +12,39 @@ enum ArtStore {
 
     private static let cache: NSCache<NSURL, Art> = {
         let cache = NSCache<NSURL, Art>()
-        cache.countLimit = 300
+        cache.countLimit = 700
+        cache.totalCostLimit = 180_000_000
         return cache
     }()
+
+    /// Rows ask for a small copy of the cover, which loads and draws much faster than the full one.
+    static func address(_ url: URL?, small: Bool) -> URL? {
+        guard small, let url, !url.isFileURL else { return url }
+        return URL(string: url.absoluteString.replacingOccurrences(of: "/600x600", with: "/180x180")) ?? url
+    }
 
     static func cached(_ url: URL?) -> Art? { url.flatMap { cache.object(forKey: $0 as NSURL) } }
 
     static func load(_ url: URL?) async -> Art? {
         guard let url else { return nil }
         if let art = cached(url) { return art }
-        let request = URLRequest(url: url, cachePolicy: .returnCacheDataElseLoad)
-        guard let data = try? await URLSession.shared.data(for: request).0,
-              let image = await UIImage(data: data)?.byPreparingThumbnail(ofSize: CGSize(width: 600, height: 600)) else { return nil }
-        let art = Art(image: image, color: mainColor(image))
-        cache.setObject(art, forKey: url as NSURL)
+        guard let art = await make(url) else { return nil }
+        let size = art.image.size
+        cache.setObject(art, forKey: url as NSURL, cost: Int(size.width * size.height * 4))
         return art
     }
 
+    /// Runs off the main thread, so scrolling stays smooth while covers come in.
+    @concurrent private nonisolated static func make(_ url: URL) async -> Art? {
+        let request = URLRequest(url: url, cachePolicy: .returnCacheDataElseLoad)
+        guard let data = try? await URLSession.shared.data(for: request).0, !Task.isCancelled, let full = UIImage(data: data) else { return nil }
+        let side = min(600, max(full.size.width, full.size.height))
+        guard let image = await full.byPreparingThumbnail(ofSize: CGSize(width: side, height: side)) else { return nil }
+        return Art(image: image, color: mainColor(image))
+    }
+
     /// The average color, made a little stronger and kept dark enough for white text.
-    private static func mainColor(_ image: UIImage) -> Color {
+    private nonisolated static func mainColor(_ image: UIImage) -> Color {
         var pixel = [UInt8](repeating: 0, count: 4)
         guard let source = image.cgImage,
               let context = CGContext(data: &pixel, width: 1, height: 1, bitsPerComponent: 8, bytesPerRow: 4,
@@ -58,12 +72,13 @@ struct ArtView: View {
     var size: CGFloat?
     var radius: CGFloat = 8
     @State private var art: ArtStore.Art?
+    private var url: URL? { ArtStore.address(track?.artworkURL, small: (size ?? 200) <= 60) }
 
     var body: some View {
         Color.clear
             .aspectRatio(1, contentMode: .fit)
             .overlay {
-                if let image = (art ?? ArtStore.cached(track?.artworkURL))?.image {
+                if let image = (ArtStore.cached(url) ?? art)?.image {
                     Image(uiImage: image).resizable().scaledToFill()
                 } else {
                     let color = ArtStore.fallbackColor(track)
@@ -76,7 +91,7 @@ struct ArtView: View {
             }
             .frame(width: size, height: size)
             .clipShape(.rect(cornerRadius: radius))
-            .task(id: track?.artworkURL) { art = await ArtStore.load(track?.artworkURL) }
+            .task(id: url) { art = await ArtStore.load(url) }
             .accessibilityHidden(true)
     }
 }
@@ -192,6 +207,9 @@ struct TrackActions: View {
         Button("Add to queue", systemImage: "text.append") { player.addToQueue(track) }
         Button("Start a mix from this", systemImage: "sparkles") { player.startMix(seeds: [track]) }
         Divider()
+        if !track.inLibrary {
+            Button("Add to library", systemImage: "plus") { library.update(track.id) { $0.inLibrary = true; $0.addedAt = Date() } }
+        }
         Button(library.isLiked(track.id) ? "Remove from Liked Songs" : "Like",
                systemImage: library.isLiked(track.id) ? "heart.slash" : "heart") { library.toggleLike(track) }
         Menu("Add to playlist", systemImage: "music.note.list") {
@@ -230,11 +248,11 @@ struct PlayButtons: View {
 
     var body: some View {
         HStack(spacing: 12) {
-            Button { player.setShuffle(false); player.play(tracks) } label: {
+            Button { player.play(tracks, shuffle: false) } label: {
                 Label { Text("Play") } icon: { Image(systemName: "play.fill").foregroundStyle(.white) }.frame(maxWidth: .infinity)
             }
             .buttonStyle(.borderedProminent)
-            Button { player.setShuffle(true); player.play(tracks, startingAt: Int.random(in: tracks.indices)) } label: {
+            Button { player.play(tracks, startingAt: Int.random(in: tracks.indices), shuffle: true) } label: {
                 Label("Shuffle", systemImage: "shuffle").frame(maxWidth: .infinity)
             }
             .buttonStyle(.bordered)
@@ -242,6 +260,29 @@ struct PlayButtons: View {
         .controlSize(.large)
         .fontWeight(.semibold)
         .disabled(tracks.isEmpty)
+    }
+}
+
+/// A thin line that shows how far the song is. It updates on its own, so nothing around it is redrawn.
+struct ProgressLine: View {
+    @Environment(Player.self) private var player
+
+    var body: some View {
+        let length = player.current?.duration ?? 0
+        let share = length > 0 ? min(1, max(0, player.time / length)) : 0
+        Capsule().fill(.primary.opacity(0.18))
+            .overlay(alignment: .leading) {
+                Rectangle().fill(Color.accentColor)
+                    .scaleEffect(x: share, anchor: .leading)
+                    // Glides between updates, and jumps right back for a new song.
+                    .animation(share > 0.01 ? .linear(duration: 0.5) : nil, value: share)
+            }
+            .clipShape(.capsule)
+            .frame(height: 3)
+            .accessibilityElement()
+            .accessibilityLabel("Song progress")
+            .accessibilityValue("\(Int(share * 100)) percent")
+            .accessibilityIdentifier("miniProgress")
     }
 }
 

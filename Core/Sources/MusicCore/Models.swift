@@ -145,7 +145,7 @@ public struct Playlist: Codable, Hashable, Identifiable, Sendable {
     /// Such as "100 songs, 3 waiting, 1 not found".
     public var summary: String {
         let absent = missing.count { $0.notFound == true }, waiting = missing.count - absent
-        return ["\(entries.count) songs", waiting > 0 ? "\(waiting) waiting" : nil, absent > 0 ? "\(absent) not found" : nil]
+        return ["\(entries.count.formatted()) songs", waiting > 0 ? "\(waiting.formatted()) waiting" : nil, absent > 0 ? "\(absent.formatted()) not found" : nil]
             .compactMap { $0 }.joined(separator: ", ")
     }
 

@@ -14,7 +14,7 @@ struct SettingsView: View {
         Form {
             Section {
                 Toggle("Keep playing when a list ends", isOn: $player.autoplay)
-            } footer: { Text("Your mix picks what comes next.") }
+            } footer: { Text("Your mix picks what comes next.\n\nLyrics are written by people on lrclib.net, a free site. It is asked for each song by title, artist, album and length.") }
             Section {
                 Button("Open Settings") { UIApplication.shared.open(URL(string: UIApplication.openSettingsURLString)!) }
             } header: { Text("Audio quality") } footer: {

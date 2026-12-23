@@ -68,6 +68,10 @@ struct MiniPlayer: View {
         }
         .tint(.primary)
         .padding(.horizontal, 14)
+        .frame(maxHeight: .infinity)
+        .overlay(alignment: .bottom) {
+            if player.current != nil { ProgressLine().padding(.horizontal, 22).padding(.bottom, 3) }
+        }
         .contentShape(.rect)
         // Swiping the bar changes songs, so it works with one thumb.
         .simultaneousGesture(DragGesture(minimumDistance: 30).onEnded {

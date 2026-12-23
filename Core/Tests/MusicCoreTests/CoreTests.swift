@@ -315,3 +315,38 @@ final class LikedSongsTests: XCTestCase {
         XCTAssertEqual(liked.summary, "3 songs, 1 not found")
     }
 }
+
+final class QueueDiffTests: XCTestCase {
+    func testKeepsWhatStaysTheSame() {
+        XCTAssertNil(QueueDiff.keep(existing: [1, 2, 3], wanted: [1, 2, 3]))
+        XCTAssertEqual(QueueDiff.keep(existing: [1, 2, 3], wanted: [3, 1, 2]), 0)
+        XCTAssertEqual(QueueDiff.keep(existing: [1, 2, 3], wanted: [1, 9, 2, 3]), 1)
+        XCTAssertEqual(QueueDiff.keep(existing: [1, 2], wanted: [1, 2, 3]), 2)
+        XCTAssertEqual(QueueDiff.keep(existing: [1, 2, 3], wanted: []), 0)
+        XCTAssertNil(QueueDiff.keep(existing: Array(1...30), wanted: Array(1...60)))
+        XCTAssertNil(QueueDiff.keep(existing: [Int](), wanted: []))
+    }
+}
+
+final class LyricsTests: XCTestCase {
+    func testReadsTimedLines() throws {
+        let lyrics = try XCTUnwrap(Lyrics(lrc: "[ar:Someone]\n[00:10.50] One\n[00:20.00][00:05.00]Again\n[00:12]\n"))
+        XCTAssertEqual(lyrics.lines.map(\.text), ["Again", "One", "", "Again"])
+        XCTAssertEqual(lyrics.lines.map { $0.time! }, [5, 10.5, 12, 20])
+        XCTAssertNil(lyrics.index(at: 4.9))
+        XCTAssertEqual(lyrics.index(at: 11), 1)
+        XCTAssertEqual(lyrics.index(at: 500), 3)
+        XCTAssertEqual(Lyrics(lrc: "[offset:+1000]\n[00:10.00]A")?.lines.first?.time, 9)
+        XCTAssertNil(Lyrics(lrc: "[Chorus]\nJust words"))
+    }
+
+    func testPicksTheSameRecording() throws {
+        let data = Data("""
+        [{"artistName":"Other","duration":200,"syncedLyrics":"[00:01.00]wrong"},{"artistName":"Mira Vale","duration":260,"syncedLyrics":"[00:01.00]live"},
+         {"artistName":"Mira Vale","duration":201,"plainLyrics":"plain"},{"artistName":"mira vale","duration":199,"plainLyrics":"x","syncedLyrics":"[00:01.00]right"}]
+        """.utf8)
+        let records = try JSONDecoder().decode([LyricsRecord].self, from: data)
+        XCTAssertEqual(LyricsRecord.best(records, artist: "Mira Vale & Guest", duration: 200)?.lines.first?.text, "right")
+        XCTAssertNil(LyricsRecord.best(records, artist: "Nobody", duration: 200))
+    }
+}

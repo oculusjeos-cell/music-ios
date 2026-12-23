@@ -5,6 +5,7 @@ struct HomeView: View {
     @Environment(Library.self) private var library
     @Environment(Player.self) private var player
     @Environment(Importer.self) private var importer
+    @Environment(NewReleases.self) private var releases
     @State private var picks: [Recommender.Pick] = []
     @State private var fresh: [Recommender.Pick] = []
     @State private var showsImport = false
@@ -20,6 +21,7 @@ struct HomeView: View {
                     quickGrid
                     mixCard(adventure: $player.adventure)
                     if !library.topGenres.isEmpty { genres }
+                    if !releases.releases.isEmpty { newReleases }
                     shelf("Made for right now", picks)
                     recent
                     if !fresh.isEmpty { shelf("New to you", fresh) }
@@ -31,7 +33,7 @@ struct HomeView: View {
         .toolbar { NavigationLink { SettingsView() } label: { Label("Settings", systemImage: "gearshape") } }
         .sheet(isPresented: $showsImport) { NavigationStack { ImportView() } }
         .task(id: library.tracks.count) { refresh(); await findNew() }
-        .refreshable { refresh(); await findNew() }
+        .refreshable { refresh(); await releases.refresh(from: library, now: true); await findNew() }
     }
 
     private var welcome: some View {
@@ -54,7 +56,7 @@ struct HomeView: View {
                     Text("Never ends. Learns from each play and skip.").font(.subheadline).foregroundStyle(.white.opacity(0.8))
                 }
                 Spacer()
-                Button { player.setShuffle(false); player.startMix() } label: {
+                Button { player.startMix() } label: {
                     Image(systemName: "play.fill").font(.title2).foregroundStyle(.black).frame(width: 60, height: 60).background(.white, in: .circle)
                 }
                 .accessibilityLabel("Play your mix")
@@ -93,7 +95,6 @@ struct HomeView: View {
             HStack(spacing: 8) {
                 ForEach(library.topGenres, id: \.self) { genre in
                     Button("\(genre) mix") {
-                        player.setShuffle(false)
                         player.startMix(seeds: Array(library.tracks.filter { $0.genre == genre }.shuffled().prefix(10)))
                     }
                     .font(.subheadline.weight(.semibold)).buttonStyle(.bordered).buttonBorderShape(.capsule).tint(.primary)
@@ -109,9 +110,28 @@ struct HomeView: View {
             VStack(alignment: .leading, spacing: 12) {
                 Text("Jump back in").font(.title2.bold())
                 ForEach(Array(tracks.prefix(4).enumerated()), id: \.element.id) { index, track in
-                    TrackRow(track: track) { player.setShuffle(false); player.play(tracks, startingAt: index) }
+                    TrackRow(track: track) { player.play(tracks, startingAt: index) }
                 }
             }
+        }
+    }
+
+    private var newReleases: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("New from your artists").font(.title2.bold())
+            ScrollView(.horizontal) {
+                LazyHStack(alignment: .top, spacing: 14) {
+                    ForEach(releases.releases.prefix(40)) { release in
+                        NavigationLink { ReleaseView(release: release) } label: {
+                            CoverCard(track: release.cover, title: release.title,
+                                      subtitle: "\(release.artist)\n\(release.date.formatted(.dateTime.month().day()))").frame(width: 150)
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+                .scrollTargetLayout()
+            }
+            .scrollIndicators(.hidden).scrollClipDisabled().scrollTargetBehavior(.viewAligned)
         }
     }
 
@@ -124,7 +144,6 @@ struct HomeView: View {
                 LazyHStack(alignment: .top, spacing: 14) {
                     ForEach(Array(tracks.enumerated()), id: \.element.id) { index, track in
                         Button {
-                            player.setShuffle(false)
                             player.play(tracks, startingAt: index, reasons: reasons)
                         } label: {
                             CoverCard(track: track, title: track.title, subtitle: "\(track.artist)\n\(reasons[track.id] ?? "")").frame(width: 150)

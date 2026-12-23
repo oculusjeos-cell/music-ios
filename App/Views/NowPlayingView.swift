@@ -5,15 +5,15 @@ import SwiftUI
 struct NowPlayingView: View {
     @Environment(Library.self) private var library
     @Environment(Player.self) private var player
-    @State private var dragged: Double?
-    @State private var showsQueue = false
+    @State private var panel = Panel.cover
     @State private var swipe: CGFloat = 0
+    private enum Panel { case cover, lyrics, queue }
 
     var body: some View {
         let track = player.current
         VStack(spacing: 22) {
             Capsule().fill(.white.opacity(0.35)).frame(width: 40, height: 5).padding(.top, 10)
-            if showsQueue { QueueView() } else {
+            if panel == .queue { QueueView() } else if panel == .lyrics, let track { LyricsView(track: track) } else {
                 Spacer(minLength: 0)
                 GeometryReader { space in
                     let side = min(space.size.width, space.size.height)
@@ -54,7 +54,7 @@ struct NowPlayingView: View {
                     .accessibilityIdentifier("like")
                     TrackMenu(track: track)
                 }
-                progress(track)
+                SongProgress(track: track)
             }
             controls
             HStack {
@@ -64,9 +64,8 @@ struct NowPlayingView: View {
                     Label(quality, systemImage: "waveform").font(.caption.weight(.semibold)).foregroundStyle(.white.opacity(0.8))
                 }
                 Spacer()
-                Button { withAnimation { showsQueue.toggle() } } label: { Image(systemName: "list.bullet").font(.title3).frame(width: 44, height: 44) }
-                    .foregroundStyle(showsQueue ? Color.accentColor : .white)
-                    .accessibilityLabel("Queue")
+                panelButton("Lyrics", "quote.bubble", .lyrics)
+                panelButton("Queue", "list.bullet", .queue)
             }
         }
         .padding(.horizontal, 26).padding(.bottom, 12)
@@ -78,16 +77,10 @@ struct NowPlayingView: View {
         }
     }
 
-    private func progress(_ track: Track) -> some View {
-        VStack(spacing: 2) {
-            Slider(value: Binding { min(dragged ?? player.time, max(track.duration, 1)) } set: { dragged = $0 }, in: 0...max(track.duration, 1)) {
-                Text("Position")
-            } onEditingChanged: { editing in
-                if !editing, let to = dragged { player.seek(to: to); dragged = nil }
-            }
-            HStack { Text(clock(dragged ?? player.time)); Spacer(); Text("-" + clock(track.duration - (dragged ?? player.time))) }
-                .font(.caption.monospacedDigit()).foregroundStyle(.white.opacity(0.7))
-        }
+    private func panelButton(_ name: String, _ icon: String, _ target: Panel) -> some View {
+        Button { withAnimation { panel = panel == target ? .cover : target } } label: { Image(systemName: icon).font(.title3).frame(width: 44, height: 44) }
+            .foregroundStyle(panel == target ? Color.accentColor : .white)
+            .accessibilityLabel(name)
     }
 
     private var controls: some View {
@@ -114,6 +107,25 @@ struct NowPlayingView: View {
             } label: { Image(systemName: player.queue.repeatMode == .one ? "repeat.1" : "repeat").font(.title3).frame(width: 44, height: 56) }
                 .foregroundStyle(player.queue.repeatMode == .off ? .white : Color.accentColor)
                 .accessibilityLabel("Repeat \(player.queue.repeatMode.rawValue)")
+        }
+    }
+}
+
+/// Where the song is, and a way to move in it. On its own, so the rest of the screen isn't redrawn as time passes.
+private struct SongProgress: View {
+    @Environment(Player.self) private var player
+    let track: Track
+    @State private var dragged: Double?
+
+    var body: some View {
+        VStack(spacing: 2) {
+            Slider(value: Binding { min(dragged ?? player.time, max(track.duration, 1)) } set: { dragged = $0 }, in: 0...max(track.duration, 1)) {
+                Text("Position")
+            } onEditingChanged: { editing in
+                if !editing, let to = dragged { player.seek(to: to); dragged = nil }
+            }
+            HStack { Text(clock(dragged ?? player.time)); Spacer(); Text("-" + clock(track.duration - (dragged ?? player.time))) }
+                .font(.caption.monospacedDigit()).foregroundStyle(.white.opacity(0.7))
         }
     }
 }
