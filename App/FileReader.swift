@@ -15,6 +15,11 @@ enum FileReader {
         if parts.count == 2 { track.artist = parts[0]; track.title = parts[1] }
 
         for item in (try? await asset.load(.metadata)) ?? [] {
+            if item.commonKey == .commonKeyArtwork, let data = try? await item.load(.dataValue) {
+                let art = url.deletingPathExtension().appendingPathExtension("art")
+                if (try? data.write(to: art)) != nil { track.artworkURL = art }
+                continue
+            }
             guard let text = try? await item.load(.stringValue), !text.isEmpty else { continue }
             switch item.commonKey {
             case .commonKeyTitle?: track.title = text

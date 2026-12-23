@@ -29,6 +29,12 @@ final class Library {
             do { saved = try JSONDecoder().decode(Saved.self, from: Data(contentsOf: file)) }
             catch { loadError = error.localizedDescription }
         }
+        // The app's folder moves with each update, so covers kept on the phone are found again by name.
+        for index in saved.tracks.indices {
+            if let art = saved.tracks[index].artworkURL, art.isFileURL {
+                saved.tracks[index].artworkURL = songsFolder.appending(path: art.lastPathComponent)
+            }
+        }
         byID = Dictionary(saved.tracks.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
         if loadError == nil, likedList == nil { saved.playlists.insert(Playlist(name: "Liked Songs", isLikedSongs: true), at: 0) }
     }
@@ -64,7 +70,7 @@ final class Library {
     }
 
     func remove(_ track: Track) {
-        if let url = url(for: track) { try? FileManager.default.removeItem(at: url) }
+        for url in [url(for: track), track.artworkURL].compactMap({ $0 }) where url.isFileURL { try? FileManager.default.removeItem(at: url) }
         saved.tracks.removeAll { $0.id == track.id }
         byID[track.id] = nil
         for index in saved.playlists.indices {
@@ -189,6 +195,50 @@ final class Library {
         Recommender(tracks: saved.tracks, events: saved.events, playlists: saved.playlists, blocked: saved.blocked)
     }
 
+    // MARK: Browsing
+
+    /// An artist or an album, made from the songs in the library.
+    struct Group: Identifiable, Hashable {
+        enum Kind: Hashable { case artist, album }
+        let kind: Kind
+        let name: String
+        let artist: String
+        let tracks: [Track]
+        var id: String { "\(kind)|\(name)|\(artist)".lowercased() }
+        static func == (a: Group, b: Group) -> Bool { a.id == b.id }
+        func hash(into hasher: inout Hasher) { hasher.combine(id) }
+    }
+
+    var albums: [Group] {
+        Dictionary(grouping: tracks.filter { !$0.album.isEmpty }) { "\($0.album)|\(mainArtist($0))".lowercased() }.values
+            .map { Group(kind: .album, name: $0[0].album, artist: mainArtist($0[0]), tracks: $0.sorted { ($0.trackNumber ?? 999, $0.title) < ($1.trackNumber ?? 999, $1.title) }) }
+            .sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+    }
+
+    var artists: [Group] {
+        Dictionary(grouping: tracks) { mainArtist($0).lowercased() }.values
+            .map { Group(kind: .artist, name: mainArtist($0[0]), artist: "", tracks: $0.sorted { $0.title.localizedStandardCompare($1.title) == .orderedAscending }) }
+            .sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+    }
+
+    /// "A feat. B" and "A, B" are both filed under A.
+    private func mainArtist(_ track: Track) -> String {
+        track.artist.components(separatedBy: ", ")[0]
+            .replacingOccurrences(of: #"(?i)\s+(feat\.?|ft\.?)\s.*$"#, with: "", options: .regularExpression)
+    }
+
+    /// Songs played lately, newest first, each once.
+    var recentTracks: [Track] {
+        var seen = Set<UUID>()
+        return saved.events.suffix(300).sorted { $0.date > $1.date }.filter { !$0.skipped && seen.insert($0.trackID).inserted }
+            .prefix(12).compactMap { byID[$0.trackID] }
+    }
+
+    var topGenres: [String] {
+        Dictionary(grouping: tracks.compactMap(\.genre), by: { $0 }).filter { $0.value.count > 1 }
+            .sorted { ($0.value.count, $1.key) > ($1.value.count, $0.key) }.prefix(8).map(\.key)
+    }
+
     // MARK: Saving
 
     private func save() {
@@ -214,6 +264,7 @@ final class Library {
             ids.append(add(Track(title: title, artist: artist, album: album, genre: genre, year: year, duration: 214, appleID: title)))
         }
         toggleLike(ids[0]); toggleLike(ids[4])
+        for track in ids.prefix(4) { log(PlayEvent(trackID: track.id, date: Date(timeIntervalSinceNow: -90_000), heard: 1, skipped: false)) }
         let list = addPlaylist(Playlist(name: "Late Drives", origin: .spotifyFile))
         for track in ids.prefix(5) { append(track, to: list.id) }
         updatePlaylist(list.id) { $0.entries.append(PlaylistEntry(reference: SongReference(title: "Missing One", artist: "Nobody"))) }

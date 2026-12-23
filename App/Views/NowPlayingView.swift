@@ -7,6 +7,7 @@ struct NowPlayingView: View {
     @Environment(Player.self) private var player
     @State private var dragged: Double?
     @State private var showsQueue = false
+    @State private var swipe: CGFloat = 0
 
     var body: some View {
         let track = player.current
@@ -20,7 +21,18 @@ struct NowPlayingView: View {
                         .shadow(color: .black.opacity(0.4), radius: 30, y: 16)
                         .scaleEffect(player.isPlaying ? 1 : 0.9)
                         .animation(.spring(duration: 0.45), value: player.isPlaying)
+                        .offset(x: swipe)
+                        .opacity(1 - min(0.6, abs(swipe) / 400))
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .contentShape(.rect)
+                        .onTapGesture(count: 2) { if let track, !library.isLiked(track.id) { library.toggleLike(track) } }
+                        .gesture(DragGesture(minimumDistance: 20).onChanged {
+                            // Mostly sideways only, so pulling down still closes the player.
+                            swipe = abs($0.translation.width) > abs($0.translation.height) ? $0.translation.width : 0
+                        }.onEnded { _ in
+                            if swipe < -90 { player.next() } else if swipe > 90 { player.previous() }
+                            withAnimation(.spring(duration: 0.35)) { swipe = 0 }
+                        })
                 }
                 .frame(maxHeight: 360)
                 Spacer(minLength: 0)
@@ -59,9 +71,10 @@ struct NowPlayingView: View {
         }
         .padding(.horizontal, 26).padding(.bottom, 12)
         .foregroundStyle(.white).tint(.white)
+        .sensoryFeedback(.impact(weight: .light), trigger: player.isPlaying)
+        .sensoryFeedback(.success, trigger: track.map { library.isLiked($0.id) } ?? false) { _, liked in liked }
         .background {
-            LinearGradient(colors: [ArtView.color(for: track), .black], startPoint: .top, endPoint: .bottom).ignoresSafeArea()
-                .animation(.easeInOut(duration: 0.6), value: track?.id)
+            ArtBackdrop(track: track)
         }
     }
 
@@ -112,18 +125,24 @@ private struct QueueView: View {
     var body: some View {
         List {
             Section("Up next") {
-                ForEach(Array(player.queue.upNext.enumerated()), id: \.offset) { _, id in
+                ForEach(Array(player.queue.upNext.enumerated()), id: \.offset) { offset, id in
                     if let track = library.byID[id] {
-                        HStack(spacing: 12) {
-                            ArtView(track: track, size: 40, radius: 6)
-                            VStack(alignment: .leading) {
-                                Text(track.title).lineLimit(1)
-                                Text(player.reasons[id] ?? track.artist).font(.caption).foregroundStyle(.white.opacity(0.7)).lineLimit(1)
+                        Button { player.skip(to: offset) } label: {
+                            HStack(spacing: 12) {
+                                ArtView(track: track, size: 44, radius: 6)
+                                VStack(alignment: .leading) {
+                                    Text(track.title).lineLimit(1)
+                                    Text(player.reasons[id] ?? track.artist).font(.caption).foregroundStyle(.white.opacity(0.7)).lineLimit(1)
+                                }
+                                Spacer(minLength: 0)
                             }
+                            .contentShape(.rect)
                         }
+                        .buttonStyle(.plain)
                     }
                 }
                 .onDelete { offsets in offsets.sorted(by: >).forEach(player.removeUpNext) }
+                .onMove { from, to in if let first = from.first { player.moveUpNext(from: first, to: to) } }
                 .listRowBackground(Color.clear)
             }
         }

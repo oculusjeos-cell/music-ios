@@ -10,20 +10,31 @@ final class ScreensTests: XCTestCase {
         XCTAssertTrue(app.staticTexts["Made for right now"].exists)
         snap("1-home")
 
+        app.swipeUp()
+        snap("2-home-lower")
+
         app.tabBars.buttons["Library"].tap()
         XCTAssertTrue(app.staticTexts["Late Drives"].waitForExistence(timeout: 10))
         XCTAssertTrue(app.staticTexts["6 songs, 1 not found"].exists)
-        snap("2-library")
+        snap("3-library")
+        for (index, shelf) in ["Artists", "Albums", "Songs"].enumerated() {
+            app.buttons[shelf].tap()
+            snap("\(4 + index)-\(shelf.lowercased())")
+        }
+        app.buttons["Playlists"].tap()
 
         app.staticTexts["Late Drives"].tap()
         XCTAssertTrue(app.buttons["Shuffle"].waitForExistence(timeout: 10))
-        snap("3-playlist")
+        snap("7-playlist")
 
-        app.navigationBars.buttons.element(boundBy: 0).tap()
-        app.buttons["Add"].tap()
-        app.buttons["Import music"].tap()
-        XCTAssertTrue(app.buttons["Choose Spotify data files"].waitForExistence(timeout: 10))
-        snap("4-import")
+        // Sample songs have no audio, so this only opens the player.
+        app.buttons["Play"].firstMatch.tap()
+        if app.alerts.buttons["OK"].waitForExistence(timeout: 8) { app.alerts.buttons["OK"].tap() }
+        app.buttons["miniPlayer"].tap()
+        XCTAssertTrue(app.buttons["like"].waitForExistence(timeout: 10))
+        snap("8-player")
+        app.buttons["Queue"].tap()
+        snap("9-queue")
     }
 
     private func snap(_ name: String) {

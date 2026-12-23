@@ -9,11 +9,23 @@ struct SearchView: View {
     @State private var problem: String?
 
     private var mine: [Track] {
-        text.isEmpty ? [] : Array(library.tracks.filter { "\($0.title) \($0.artist) \($0.album)".localizedCaseInsensitiveContains(text) }.prefix(6))
+        text.isEmpty ? [] : Array(library.tracks.filter { "\($0.title) \($0.artist) \($0.album) \($0.genre ?? "")".localizedCaseInsensitiveContains(text) }.prefix(6))
     }
 
     var body: some View {
         List {
+            if text.isEmpty, !library.topGenres.isEmpty {
+                LazyVGrid(columns: [GridItem(spacing: 12), GridItem()], spacing: 12) {
+                    ForEach(Array(library.topGenres.enumerated()), id: \.element) { index, genre in
+                        Button { text = genre } label: {
+                            Text(genre).font(.headline).foregroundStyle(.white).frame(maxWidth: .infinity, minHeight: 72, alignment: .bottomLeading).padding(12)
+                                .background(Color(hue: Double(index) * 0.13 + 0.02, saturation: 0.65, brightness: 0.6).gradient, in: .rect(cornerRadius: 14))
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+                .listRowSeparator(.hidden)
+            }
             if !mine.isEmpty {
                 Section("In your library") {
                     ForEach(mine) { track in TrackRow(track: track) { player.play([track]) } }
@@ -36,7 +48,7 @@ struct SearchView: View {
         .overlay {
             if let problem, results.isEmpty, mine.isEmpty {
                 ContentUnavailableView("Can't search Apple Music", systemImage: "wifi.slash", description: Text(problem))
-            } else if text.isEmpty {
+            } else if text.isEmpty, library.topGenres.isEmpty {
                 ContentUnavailableView("Find any song", systemImage: "magnifyingglass", description: Text("Search your library and Apple Music."))
             }
         }

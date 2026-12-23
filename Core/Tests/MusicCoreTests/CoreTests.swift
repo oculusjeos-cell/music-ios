@@ -117,6 +117,19 @@ final class QueueTests: XCTestCase {
         XCTAssertNil(q.jump(to: ids[0]))
     }
 
+    func testReorderUpNext() {
+        var q = PlayQueue()
+        q.play(ids)
+        q.addToQueue(ids[4])
+        let before = q.upNext
+        q.moveUpNext(from: 3, to: 0)
+        XCTAssertEqual(q.upNext, [before[3], before[0], before[1], before[2], before[4]])
+        q.moveUpNext(from: 0, to: 5)
+        XCTAssertEqual(q.upNext, [before[0], before[1], before[2], before[4], before[3]])
+        q.moveUpNext(from: 9, to: 0)
+        XCTAssertEqual(q.upNext.count, 5)
+    }
+
     func testRepeat() {
         var q = PlayQueue()
         q.play([ids[0]])

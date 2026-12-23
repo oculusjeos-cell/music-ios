@@ -55,6 +55,13 @@ struct MiniPlayer: View {
         }
         .tint(.primary)
         .padding(.horizontal, 14)
+        .contentShape(.rect)
+        // Swiping the bar changes songs, so it works with one thumb.
+        .simultaneousGesture(DragGesture(minimumDistance: 30).onEnded {
+            guard abs($0.translation.width) > abs($0.translation.height) * 1.5 else { return }
+            $0.translation.width < 0 ? player.next() : player.previous()
+        })
+        .sensoryFeedback(.impact(weight: .light), trigger: player.current?.id)
         .disabled(player.current == nil)
     }
 }

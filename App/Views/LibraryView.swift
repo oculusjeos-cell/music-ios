@@ -1,49 +1,42 @@
 import MusicCore
 import SwiftUI
-import UniformTypeIdentifiers
 
+/// Everything on one page. The chips switch what is shown without leaving it.
 struct LibraryView: View {
+    enum Shelf: String, CaseIterable { case playlists = "Playlists", artists = "Artists", albums = "Albums", songs = "Songs" }
+
     @Environment(Library.self) private var library
+    @Environment(Player.self) private var player
     @Environment(Importer.self) private var importer
+    @AppStorage("shelf") private var shelf = Shelf.playlists
+    @State private var offlineOnly = false
+    @State private var filter = ""
     @State private var showsImport = false
     @State private var asksName = false
     @State private var newName = ""
+    @State private var deleting: Playlist?
+    private let columns = [GridItem(.adaptive(minimum: 150), spacing: 16)]
 
     var body: some View {
-        List {
-            if importer.isRunning {
-                ProgressView(value: Double(importer.done), total: Double(max(importer.total, 1))) {
-                    Text("Finding songs: \(importer.done) of \(importer.total)")
-                }
-            }
-            Section {
-                NavigationLink { SongsView(title: "Songs", offlineOnly: false) } label: { Label("Songs", systemImage: "music.note") }
-                NavigationLink { SongsView(title: "Offline", offlineOnly: true) } label: { Label("Offline", systemImage: "arrow.down.circle") }
-            }
-            Section("Playlists") {
-                ForEach(library.playlists) { list in
-                    NavigationLink { PlaylistView(id: list.id) } label: {
-                        HStack(spacing: 12) {
-                            if list.isLikedSongs {
-                                Image(systemName: "heart.fill").font(.title3).foregroundStyle(.white).frame(width: 52, height: 52)
-                                    .background(Color.accentColor.gradient, in: .rect(cornerRadius: 8))
-                            } else { ArtView(track: library.tracks(in: list).first, size: 52) }
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text(list.name).font(.headline)
-                                Text(list.missing.isEmpty ? "\(list.entries.count) songs" : "\(list.entries.count) songs, \(list.missing.count) not found")
-                                    .font(.subheadline).foregroundStyle(.secondary)
-                            }
-                        }
+        ScrollView {
+            LazyVStack(alignment: .leading, spacing: 18) {
+                chips
+                if importer.isRunning {
+                    ProgressView(value: Double(importer.done), total: Double(max(importer.total, 1))) {
+                        Text("Finding songs: \(importer.done) of \(importer.total)").font(.subheadline)
                     }
                 }
-                .onDelete { offsets in
-                    let ids = offsets.map { library.playlists[$0] }.filter { !($0.isLikedSongs && $0.origin == .local) }.map(\.id)
-                    ids.forEach(library.removePlaylist)
+                switch shelf {
+                case .playlists: playlists
+                case .artists: groups(library.artists, round: true)
+                case .albums: groups(library.albums, round: false)
+                case .songs: songs
                 }
             }
+            .padding()
         }
-        .listStyle(.plain)
         .navigationTitle("Library")
+        .searchable(text: $filter, prompt: "Find in \(shelf.rawValue.lowercased())")
         .toolbar {
             Menu("Add", systemImage: "plus") {
                 Button("Import music", systemImage: "square.and.arrow.down") { showsImport = true }
@@ -56,41 +49,139 @@ struct LibraryView: View {
             Button("Create") { if !newName.isEmpty { library.addPlaylist(Playlist(name: newName)) } }
             Button("Cancel", role: .cancel) {}
         }
+        .confirmationDialog("Delete \(deleting?.name ?? "this playlist")? Its songs stay in your library.",
+                            isPresented: Binding { deleting != nil } set: { if !$0 { deleting = nil } }, titleVisibility: .visible) {
+            Button("Delete playlist", role: .destructive) { if let deleting { library.removePlaylist(deleting.id) } }
+        }
+        .task { await AppleMusic.refreshDownloads(in: library) }
     }
-}
 
-struct SongsView: View {
-    @Environment(Library.self) private var library
-    @Environment(Player.self) private var player
-    let title: String
-    let offlineOnly: Bool
-    @State private var filter = ""
+    private var chips: some View {
+        ScrollView(.horizontal) {
+            HStack(spacing: 8) {
+                ForEach(Shelf.allCases, id: \.self) { item in chip(item.rawValue, isOn: shelf == item) { shelf = item } }
+                chip("Offline", icon: "arrow.down.circle.fill", isOn: offlineOnly) { offlineOnly.toggle() }
+            }
+        }
+        .scrollIndicators(.hidden).scrollClipDisabled()
+        .sensoryFeedback(.selection, trigger: shelf)
+    }
 
-    private var tracks: [Track] {
-        library.tracks
-            .filter { !offlineOnly || $0.isOffline }
-            .filter { filter.isEmpty || "\($0.title) \($0.artist) \($0.album)".localizedCaseInsensitiveContains(filter) }
+    private func chip(_ title: String, icon: String? = nil, isOn: Bool, action: @escaping () -> Void) -> some View {
+        Button { withAnimation(.snappy) { action() } } label: {
+            HStack(spacing: 5) {
+                if let icon { Image(systemName: icon) }
+                Text(title)
+            }
+            .font(.subheadline.weight(.semibold))
+            .foregroundStyle(isOn ? .black : .white)
+            .padding(.horizontal, 15).frame(height: 38)
+            .background(isOn ? Color.white : Color.white.opacity(0.12), in: .capsule)
+        }
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(isOn ? .isSelected : [])
+    }
+
+    private func matches(_ text: String) -> Bool { filter.isEmpty || text.localizedCaseInsensitiveContains(filter) }
+
+    @ViewBuilder private var playlists: some View {
+        let lists = library.playlists.filter { matches($0.name) && (!offlineOnly || library.tracks(in: $0).contains(where: \.isOffline)) }
+        LazyVGrid(columns: columns, spacing: 18) {
+            ForEach(lists) { list in
+                NavigationLink { PlaylistView(id: list.id) } label: {
+                    VStack(alignment: .leading, spacing: 6) {
+                        PlaylistArt(list: list, radius: 12)
+                        Text(list.name).font(.subheadline.weight(.semibold)).lineLimit(1)
+                        Text(list.missing.isEmpty ? "\(list.entries.count) songs" : "\(list.entries.count) songs, \(list.missing.count) not found")
+                            .font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                    }
+                    .contentShape(.rect)
+                }
+                .buttonStyle(.plain)
+                .contextMenu {
+                    Button("Play", systemImage: "play") { player.setShuffle(false); player.play(library.tracks(in: list)) }
+                    if !(list.isLikedSongs && list.origin == .local) {
+                        Button("Delete playlist", systemImage: "trash", role: .destructive) { deleting = list }
+                    }
+                }
+            }
+        }
+        if lists.isEmpty { empty }
+    }
+
+    @ViewBuilder private func groups(_ all: [Library.Group], round: Bool) -> some View {
+        let shown = all.filter { matches("\($0.name) \($0.artist)") && (!offlineOnly || $0.tracks.contains(where: \.isOffline)) }
+        LazyVGrid(columns: columns, spacing: 18) {
+            ForEach(shown) { group in
+                NavigationLink { GroupView(group: group) } label: {
+                    CoverCard(track: group.tracks.first, title: group.name,
+                              subtitle: round ? "\(group.tracks.count) \(group.tracks.count == 1 ? "song" : "songs")" : group.artist, isRound: round)
+                }
+                .buttonStyle(.plain)
+            }
+        }
+        if shown.isEmpty { empty }
+    }
+
+    @ViewBuilder private var songs: some View {
+        let tracks = library.tracks.filter { matches("\($0.title) \($0.artist) \($0.album)") && (!offlineOnly || $0.isOffline) }
             .sorted { $0.title.localizedStandardCompare($1.title) == .orderedAscending }
-    }
-
-    var body: some View {
-        let tracks = tracks
-        List {
-            PlayButtons(tracks: tracks).listRowSeparator(.hidden)
+        if tracks.isEmpty { empty } else {
+            PlayButtons(tracks: tracks)
             ForEach(Array(tracks.enumerated()), id: \.element.id) { index, track in
                 TrackRow(track: track) { player.setShuffle(false); player.play(tracks, startingAt: index) }
             }
         }
-        .listStyle(.plain)
-        .overlay {
-            if tracks.isEmpty {
-                ContentUnavailableView(offlineOnly ? "Nothing offline yet" : "No songs", systemImage: "music.note",
-                                       description: Text(offlineOnly ? "Open a playlist and choose Save offline." : "Import music to get started."))
+    }
+
+    private var empty: some View {
+        ContentUnavailableView(offlineOnly ? "Nothing offline here" : "Nothing here yet", systemImage: "music.note",
+                               description: Text(offlineOnly ? "Open a playlist and choose Save offline." : "Tap + to import music."))
+            .padding(.top, 40)
+    }
+}
+
+/// The songs of one artist or album.
+struct GroupView: View {
+    @Environment(Player.self) private var player
+    let group: Library.Group
+
+    var body: some View {
+        List {
+            CollectionHeader(title: group.name, subtitle: group.kind == .album ? group.artist : "\(group.tracks.count) songs", tracks: group.tracks) {
+                ArtView(track: group.tracks.first, size: 200, radius: group.kind == .artist ? 100 : 16)
+            }
+            ForEach(Array(group.tracks.enumerated()), id: \.element.id) { index, track in
+                TrackRow(track: track, note: group.kind == .artist ? track.album : nil) {
+                    player.setShuffle(false)
+                    player.play(group.tracks, startingAt: index)
+                }
+                .listRowBackground(Color.clear)
             }
         }
-        .searchable(text: $filter, prompt: "Filter songs")
-        .navigationTitle(title)
-        .task { await AppleMusic.refreshDownloads(in: library) }
+        .listStyle(.plain).scrollContentBackground(.hidden)
+        .background { ArtBackdrop(track: group.tracks.first, reach: .center) }
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar { Button("Start a mix from this", systemImage: "sparkles") { player.startMix(seeds: Array(group.tracks.shuffled().prefix(20))) } }
+    }
+}
+
+struct CollectionHeader<Cover: View>: View {
+    let title: String
+    let subtitle: String
+    let tracks: [Track]
+    @ViewBuilder let cover: Cover
+
+    var body: some View {
+        VStack(spacing: 14) {
+            cover.shadow(color: .black.opacity(0.4), radius: 20, y: 10)
+            VStack(spacing: 2) {
+                Text(title).font(.title.bold()).multilineTextAlignment(.center)
+                Text(subtitle).font(.subheadline).foregroundStyle(.white.opacity(0.7))
+            }
+            PlayButtons(tracks: tracks)
+        }
+        .frame(maxWidth: .infinity).listRowSeparator(.hidden).listRowBackground(Color.clear)
     }
 }
 
@@ -105,14 +196,10 @@ struct PlaylistView: View {
         if let list = library.playlist(id) {
             let tracks = library.tracks(in: list)
             List {
-                VStack(spacing: 14) {
-                    ArtView(track: tracks.first, size: 180, radius: 16).shadow(radius: 16, y: 8)
-                    Text(list.name).font(.title.bold()).multilineTextAlignment(.center)
-                    PlayButtons(tracks: tracks)
-                }
-                .frame(maxWidth: .infinity).listRowSeparator(.hidden)
+                CollectionHeader(title: list.name, subtitle: summary(tracks), tracks: tracks) { PlaylistArt(list: list, size: 200, radius: 16) }
                 ForEach(Array(tracks.enumerated()), id: \.offset) { index, track in
                     TrackRow(track: track) { player.setShuffle(false); player.play(tracks, startingAt: index) }
+                        .listRowBackground(Color.clear)
                 }
                 if !list.missing.isEmpty {
                     Section("Not found yet") {
@@ -122,11 +209,13 @@ struct PlaylistView: View {
                                 Text(entry.reference.artist).font(.subheadline)
                             }
                             .foregroundStyle(.secondary)
+                            .listRowBackground(Color.clear)
                         }
                     }
                 }
             }
-            .listStyle(.plain)
+            .listStyle(.plain).scrollContentBackground(.hidden)
+            .background { ArtBackdrop(track: tracks.first, reach: .center) }
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 Menu("More", systemImage: "ellipsis") {
@@ -142,6 +231,11 @@ struct PlaylistView: View {
             } message: { Text(offlineNote ?? "") }
             .task { await AppleMusic.refreshDownloads(in: library) }
         }
+    }
+
+    private func summary(_ tracks: [Track]) -> String {
+        let minutes = Int(tracks.reduce(0) { $0 + $1.duration } / 60)
+        return "\(tracks.count) songs, " + (minutes < 60 ? "\(minutes) min" : "\(minutes / 60) hr \(minutes % 60) min")
     }
 
     private func saveOffline(_ tracks: [Track], name: String) {

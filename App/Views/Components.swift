@@ -1,29 +1,116 @@
 import MusicCore
 import SwiftUI
 
-/// Album art, or a color made from the album's name when there is none.
-struct ArtView: View {
-    let track: Track?
-    var size: CGFloat
-    var radius: CGFloat = 8
-
-    var body: some View {
-        AsyncImage(url: track?.artworkURL) { image in
-            image.resizable().scaledToFill()
-        } placeholder: {
-            LinearGradient(colors: [Self.color(for: track), Self.color(for: track).opacity(0.45)], startPoint: .topLeading, endPoint: .bottomTrailing)
-                .overlay { Image(systemName: "music.note").font(.system(size: size * 0.3, weight: .semibold)).foregroundStyle(.white.opacity(0.7)) }
-        }
-        .frame(width: size, height: size)
-        .clipShape(.rect(cornerRadius: radius))
-        .accessibilityHidden(true)
+/// Loads covers once and keeps them, along with the main color of each.
+@MainActor
+enum ArtStore {
+    final class Art {
+        let image: UIImage
+        let color: Color
+        init(image: UIImage, color: Color) { self.image = image; self.color = color }
     }
 
-    static func color(for track: Track?) -> Color {
-        guard let track else { return .gray }
-        // hashValue changes on each launch, so the color is made from the letters.
+    private static let cache: NSCache<NSURL, Art> = {
+        let cache = NSCache<NSURL, Art>()
+        cache.countLimit = 300
+        return cache
+    }()
+
+    static func cached(_ url: URL?) -> Art? { url.flatMap { cache.object(forKey: $0 as NSURL) } }
+
+    static func load(_ url: URL?) async -> Art? {
+        guard let url else { return nil }
+        if let art = cached(url) { return art }
+        let request = URLRequest(url: url, cachePolicy: .returnCacheDataElseLoad)
+        guard let data = try? await URLSession.shared.data(for: request).0,
+              let image = await UIImage(data: data)?.byPreparingThumbnail(ofSize: CGSize(width: 600, height: 600)) else { return nil }
+        let art = Art(image: image, color: mainColor(image))
+        cache.setObject(art, forKey: url as NSURL)
+        return art
+    }
+
+    /// The average color, made a little stronger and kept dark enough for white text.
+    private static func mainColor(_ image: UIImage) -> Color {
+        var pixel = [UInt8](repeating: 0, count: 4)
+        guard let source = image.cgImage,
+              let context = CGContext(data: &pixel, width: 1, height: 1, bitsPerComponent: 8, bytesPerRow: 4,
+                                      space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
+        else { return .gray }
+        context.interpolationQuality = .medium
+        context.draw(source, in: CGRect(x: 0, y: 0, width: 1, height: 1))
+        var hue: CGFloat = 0, saturation: CGFloat = 0, brightness: CGFloat = 0
+        UIColor(red: CGFloat(pixel[0]) / 255, green: CGFloat(pixel[1]) / 255, blue: CGFloat(pixel[2]) / 255, alpha: 1)
+            .getHue(&hue, saturation: &saturation, brightness: &brightness, alpha: nil)
+        return Color(hue: hue, saturation: min(0.8, saturation * 1.5), brightness: min(0.55, max(0.3, brightness)))
+    }
+
+    /// For songs without a cover. hashValue changes on each launch, so the color is made from the letters.
+    static func fallbackColor(_ track: Track?) -> Color {
+        guard let track else { return Color(white: 0.25) }
         let sum = (track.album + track.artist).unicodeScalars.reduce(7) { ($0 &* 31 &+ Int($1.value)) & 0xFFFF }
-        return Color(hue: Double(sum % 360) / 360, saturation: 0.55, brightness: 0.6)
+        return Color(hue: Double(sum % 360) / 360, saturation: 0.6, brightness: 0.5)
+    }
+}
+
+struct ArtView: View {
+    let track: Track?
+    /// nil fills the space given.
+    var size: CGFloat?
+    var radius: CGFloat = 8
+    @State private var art: ArtStore.Art?
+
+    var body: some View {
+        Color.clear
+            .aspectRatio(1, contentMode: .fit)
+            .overlay {
+                if let image = (art ?? ArtStore.cached(track?.artworkURL))?.image {
+                    Image(uiImage: image).resizable().scaledToFill()
+                } else {
+                    let color = ArtStore.fallbackColor(track)
+                    LinearGradient(colors: [color.mix(with: .white, by: 0.25), color], startPoint: .topLeading, endPoint: .bottomTrailing)
+                    GeometryReader { space in
+                        Image(systemName: "music.note").font(.system(size: space.size.width * 0.32, weight: .semibold))
+                            .foregroundStyle(.white.opacity(0.6)).frame(maxWidth: .infinity, maxHeight: .infinity)
+                    }
+                }
+            }
+            .frame(width: size, height: size)
+            .clipShape(.rect(cornerRadius: radius))
+            .task(id: track?.artworkURL) { art = await ArtStore.load(track?.artworkURL) }
+            .accessibilityHidden(true)
+    }
+}
+
+/// Fades from the cover's color to black behind a screen.
+struct ArtBackdrop: View {
+    let track: Track?
+    var reach: UnitPoint = .bottom
+    @State private var color: Color?
+
+    var body: some View {
+        LinearGradient(colors: [color ?? ArtStore.fallbackColor(track), .black], startPoint: .top, endPoint: reach)
+            .background(.black)
+            .ignoresSafeArea()
+            .animation(.easeInOut(duration: 0.6), value: track?.id)
+            .task(id: track?.id) { color = await ArtStore.load(track?.artworkURL)?.color }
+    }
+}
+
+/// A big cover with a title, for shelves and grids.
+struct CoverCard: View {
+    let track: Track?
+    let title: String
+    let subtitle: String
+    var isRound = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            ArtView(track: track, radius: isRound ? 500 : 12)
+            Text(title).font(.subheadline.weight(.semibold)).lineLimit(1)
+            Text(subtitle).font(.caption).foregroundStyle(.secondary).lineLimit(2, reservesSpace: true)
+        }
+        .multilineTextAlignment(.leading)
+        .contentShape(.rect)
     }
 }
 
@@ -70,37 +157,70 @@ struct TrackRow: View {
             .buttonStyle(.plain)
             TrackMenu(track: track)
         }
+        .swipeActions(edge: .leading, allowsFullSwipe: true) {
+            Button("Play next", systemImage: "text.line.first.and.arrowtriangle.forward") { player.playNext(track) }.tint(.accentColor)
+        }
+        .swipeActions(edge: .trailing, allowsFullSwipe: true) {
+            Button(library.isLiked(track.id) ? "Unlike" : "Like", systemImage: library.isLiked(track.id) ? "heart.slash.fill" : "heart.fill") {
+                library.toggleLike(track)
+            }
+            .tint(.pink)
+        }
     }
 }
 
 struct TrackMenu: View {
+    let track: Track
+
+    var body: some View {
+        Menu { TrackActions(track: track) } label: {
+            Image(systemName: "ellipsis").frame(width: 36, height: 44).contentShape(.rect)
+        }
+        .tint(.secondary)
+        .accessibilityLabel("More for \(track.title)")
+    }
+}
+
+/// Everything that can be done with a song. Used by the "..." button and by long press.
+struct TrackActions: View {
     @Environment(Library.self) private var library
     @Environment(Player.self) private var player
     let track: Track
 
     var body: some View {
-        Menu {
-            Button("Play next", systemImage: "text.line.first.and.arrowtriangle.forward") { player.playNext(track) }
-            Button("Add to queue", systemImage: "text.append") { player.addToQueue(track) }
-            Button("Start a mix from this", systemImage: "sparkles") { player.startMix(seeds: [track]) }
-            Divider()
-            Button(library.isLiked(track.id) ? "Remove from Liked Songs" : "Like",
-                   systemImage: library.isLiked(track.id) ? "heart.slash" : "heart") { library.toggleLike(track) }
-            Menu("Add to playlist", systemImage: "music.note.list") {
-                ForEach(library.playlists.filter { !$0.isLikedSongs }) { list in
-                    Button(list.name) { library.update(track.id) { $0.inLibrary = true }; library.append(track, to: list.id) }
-                }
+        Button("Play next", systemImage: "text.line.first.and.arrowtriangle.forward") { player.playNext(track) }
+        Button("Add to queue", systemImage: "text.append") { player.addToQueue(track) }
+        Button("Start a mix from this", systemImage: "sparkles") { player.startMix(seeds: [track]) }
+        Divider()
+        Button(library.isLiked(track.id) ? "Remove from Liked Songs" : "Like",
+               systemImage: library.isLiked(track.id) ? "heart.slash" : "heart") { library.toggleLike(track) }
+        Menu("Add to playlist", systemImage: "music.note.list") {
+            ForEach(library.playlists.filter { !$0.isLikedSongs }) { list in
+                Button(list.name) { library.update(track.id) { $0.inLibrary = true }; library.append(track, to: list.id) }
             }
-            Divider()
-            Button("Don't play this again", systemImage: "hand.thumbsdown") { library.block(track); player.forget(track) }
-            if track.inLibrary {
-                Button("Remove from library", systemImage: "trash", role: .destructive) { player.forget(track); library.remove(track) }
-            }
-        } label: {
-            Image(systemName: "ellipsis").frame(width: 36, height: 44).contentShape(.rect)
         }
-        .tint(.secondary)
-        .accessibilityLabel("More for \(track.title)")
+        Divider()
+        Button("Don't play this again", systemImage: "hand.thumbsdown") { library.block(track); player.forget(track) }
+        if track.inLibrary {
+            Button("Remove from library", systemImage: "trash", role: .destructive) { player.forget(track); library.remove(track) }
+        }
+    }
+}
+
+struct PlaylistArt: View {
+    @Environment(Library.self) private var library
+    let list: Playlist
+    var size: CGFloat?
+    var radius: CGFloat = 8
+
+    var body: some View {
+        if list.isLikedSongs {
+            LinearGradient(colors: [.pink, .accentColor], startPoint: .topLeading, endPoint: .bottomTrailing)
+                .aspectRatio(1, contentMode: .fit)
+                .overlay { Image(systemName: "heart.fill").font(.system(size: (size ?? 160) * 0.4)).foregroundStyle(.white) }
+                .frame(width: size, height: size).clipShape(.rect(cornerRadius: radius))
+                .accessibilityHidden(true)
+        } else { ArtView(track: library.tracks(in: list).first, size: size, radius: radius) }
     }
 }
 

@@ -13,9 +13,12 @@ struct HomeView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 28) {
                 if library.tracks.isEmpty { welcome } else {
+                    quickGrid
                     mixCard(adventure: $player.adventure)
-                    section("Made for right now", picks)
-                    if !fresh.isEmpty { section("New to you", fresh) }
+                    if !library.topGenres.isEmpty { genres }
+                    shelf("Made for right now", picks)
+                    recent
+                    if !fresh.isEmpty { shelf("New to you", fresh) }
                 }
             }
             .padding()
@@ -63,17 +66,71 @@ struct HomeView: View {
                     in: .rect(cornerRadius: 24))
     }
 
-    private func section(_ title: String, _ picks: [Recommender.Pick]) -> some View {
+    /// The playlists used most are one tap away at the top.
+    private var quickGrid: some View {
+        LazyVGrid(columns: [GridItem(spacing: 10), GridItem()], spacing: 10) {
+            ForEach(library.playlists.filter { !$0.entries.isEmpty }.prefix(6)) { list in
+                NavigationLink { PlaylistView(id: list.id) } label: {
+                    HStack(spacing: 10) {
+                        PlaylistArt(list: list, size: 54, radius: 0)
+                        Text(list.name).font(.subheadline.weight(.semibold)).lineLimit(2).multilineTextAlignment(.leading)
+                        Spacer(minLength: 0)
+                    }
+                    .background(.white.opacity(0.1)).clipShape(.rect(cornerRadius: 10))
+                }
+                .buttonStyle(.plain)
+            }
+        }
+    }
+
+    private var genres: some View {
+        ScrollView(.horizontal) {
+            HStack(spacing: 8) {
+                ForEach(library.topGenres, id: \.self) { genre in
+                    Button("\(genre) mix") {
+                        player.setShuffle(false)
+                        player.startMix(seeds: Array(library.tracks.filter { $0.genre == genre }.shuffled().prefix(10)))
+                    }
+                    .font(.subheadline.weight(.semibold)).buttonStyle(.bordered).buttonBorderShape(.capsule).tint(.primary)
+                }
+            }
+        }
+        .scrollIndicators(.hidden).scrollClipDisabled()
+    }
+
+    @ViewBuilder private var recent: some View {
+        let tracks = library.recentTracks
+        if !tracks.isEmpty {
+            VStack(alignment: .leading, spacing: 12) {
+                Text("Jump back in").font(.title2.bold())
+                ForEach(Array(tracks.prefix(4).enumerated()), id: \.element.id) { index, track in
+                    TrackRow(track: track) { player.setShuffle(false); player.play(tracks, startingAt: index) }
+                }
+            }
+        }
+    }
+
+    private func shelf(_ title: String, _ picks: [Recommender.Pick]) -> some View {
         VStack(alignment: .leading, spacing: 12) {
             Text(title).font(.title2.bold())
             let tracks = picks.compactMap { library.byID[$0.trackID] }
             let reasons = Dictionary(picks.map { ($0.trackID, $0.reason) }, uniquingKeysWith: { a, _ in a })
-            ForEach(Array(tracks.enumerated()), id: \.element.id) { index, track in
-                TrackRow(track: track, note: "\(track.artist) \u{00B7} \(reasons[track.id] ?? "")") {
-                    player.setShuffle(false)
-                    player.play(tracks, startingAt: index, reasons: reasons)
+            ScrollView(.horizontal) {
+                LazyHStack(alignment: .top, spacing: 14) {
+                    ForEach(Array(tracks.enumerated()), id: \.element.id) { index, track in
+                        Button {
+                            player.setShuffle(false)
+                            player.play(tracks, startingAt: index, reasons: reasons)
+                        } label: {
+                            CoverCard(track: track, title: track.title, subtitle: "\(track.artist)\n\(reasons[track.id] ?? "")").frame(width: 150)
+                        }
+                        .buttonStyle(.plain)
+                        .contextMenu { TrackActions(track: track) }
+                    }
                 }
+                .scrollTargetLayout()
             }
+            .scrollIndicators(.hidden).scrollClipDisabled().scrollTargetBehavior(.viewAligned)
         }
     }
 

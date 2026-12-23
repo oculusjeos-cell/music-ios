@@ -88,6 +88,18 @@ public struct PlayQueue: Equatable, Sendable {
         else if offset - manual.count < upcoming.count { upcoming.remove(at: offset - manual.count) }
     }
 
+    public mutating func moveUpNext(from offset: Int, to target: Int) {
+        var all = upNext
+        guard all.indices.contains(offset), (0...all.count).contains(target) else { return }
+        let song = all.remove(at: offset)
+        all.insert(song, at: target > offset ? target - 1 : target)
+        // Songs dragged into the hand-picked part join it, and songs dragged out leave it.
+        let boundary = manual.count
+        let kept = boundary - (offset < boundary ? 1 : 0) + ((target > offset ? target - 1 : target) < boundary ? 1 : 0)
+        manual = Array(all[..<kept])
+        upcoming = Array(all[kept...])
+    }
+
     public mutating func forget(_ track: UUID) {
         history.removeAll { $0 == track }
         manual.removeAll { $0 == track }

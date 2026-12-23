@@ -91,6 +91,16 @@ final class Player: NSObject {
     func setRepeat(_ mode: RepeatMode) { queue.repeatMode = mode; refreshAppleQueue() }
     func playNext(_ track: MusicCore.Track) { queue.playNext(track.id); refreshAppleQueue() }
     func addToQueue(_ track: MusicCore.Track) { queue.addToQueue(track.id); refreshAppleQueue() }
+    func moveUpNext(from offset: Int, to target: Int) { queue.moveUpNext(from: offset, to: target); refreshAppleQueue() }
+
+    /// Plays a song from the up next list right away.
+    func skip(to offset: Int) {
+        guard queue.upNext.indices.contains(offset) else { return }
+        logListen(skipped: true)
+        for _ in 0...offset { queue.advance() }
+        load()
+    }
+
     func removeUpNext(at offset: Int) { queue.removeUpNext(at: offset); refreshAppleQueue() }
 
     func forget(_ track: MusicCore.Track) {
