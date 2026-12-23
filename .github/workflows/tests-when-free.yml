@@ -16,22 +16,29 @@ jobs:
       GH_REPO: ${{ github.repository }}
     steps:
       - run: |
-          for attempt in $(seq 1 20); do
-            gh workflow run tests.yml --ref main -f ref=main -f runner=macos-15
-            sleep 20
-            id=$(gh run list --workflow tests.yml --limit 1 --json databaseId --jq '.[0].databaseId')
+          # Any kind of Mac will do. The first to start is kept and the other requests are dropped.
+          for attempt in $(seq 1 22); do
+            since=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+            for runner in macos-15 macos-26 macos-15-intel macos-26-intel; do gh workflow run tests.yml --ref main -f ref=main -f runner=$runner; done
+            sleep 30
+            ids=$(gh run list --workflow tests.yml --limit 8 --created ">=$since" --json databaseId --jq '.[].databaseId')
+            echo "attempt $attempt:" $ids
             while :; do
+              waiting=0
+              for id in $ids; do
+                # A dropped job also counts as finished, but no machine ever took it.
+                job=$(gh api "repos/$GH_REPO/actions/runs/$id/jobs" --jq '.jobs[0] | (.status // "queued") + " " + (.runner_name // "")' || echo "queued ")
+                case "$job" in
+                  "in_progress "?*|"completed "?*)
+                    echo "run $id has a Mac: $job"
+                    for other in $ids; do [ "$other" = "$id" ] || gh run cancel "$other" || true; done
+                    exit 0 ;;
+                  completed*) ;;
+                  *) waiting=1 ;;
+                esac
+              done
+              [ $waiting -eq 1 ] || break
               sleep 30
-              state=$(gh run view "$id" --json status,conclusion --jq '.status+" "+.conclusion' || echo unknown)
-              echo "attempt $attempt run $id: $state"
-              case "$state" in
-                in_progress*|completed\ success) exit 0 ;;
-                completed*)
-                  # A dropped job also counts as failed, but no machine ever took it.
-                  runner=$(gh api "repos/$GH_REPO/actions/runs/$id/jobs" --jq '.jobs[0].runner_name // ""')
-                  [ -n "$runner" ] && exit 0
-                  break ;;
-              esac
             done
           done
           exit 1
