@@ -53,3 +53,20 @@ workflows:
     scripts:
       - name: TestFlight report
         script: bash scripts/codemagic-asc-beta.sh
+
+  music-register:
+    name: Register the app ID
+    instance_type: mac_mini_m2
+    max_build_duration: 5
+    integrations:
+      app_store_connect: codemagic
+    environment: *release
+    scripts:
+      - name: Register
+        # Exits 1 on purpose, because the bridge only shows the log of failed steps.
+        script: |
+          work="$(mktemp -d)"; trap 'rm -rf "$work"' EXIT; umask 077
+          KEY_OUT="$work/key.p8" python3 scripts/resolve-asc-key.py
+          python3 -m pip install --quiet --disable-pip-version-check --user 'pyjwt[crypto]' >/dev/null 2>&1 || true
+          KEY_PATH="$work/key.p8" python3 scripts/register-app-id.py
+          exit 1
