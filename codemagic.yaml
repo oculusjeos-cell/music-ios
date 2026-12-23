@@ -102,7 +102,7 @@ workflows:
           exit 1
 
   music-login-test:
-    name: Two tests that use the network
+    name: The two main screen tests
     instance_type: mac_mini_m2
     max_build_duration: 25
     environment:
@@ -118,7 +118,7 @@ workflows:
           udid=$(xcrun simctl list devices available -j | python3 scripts/pick-simulator.py)
           xcrun simctl boot "$udid"; xcrun simctl bootstatus "$udid" -b >/dev/null
           xcodebuild -project Playhead.xcodeproj -scheme Playhead -destination "platform=iOS Simulator,id=$udid" \
-            -resultBundlePath UI.xcresult -only-testing:PlayheadUITests/ScreensTests/testReportIsSent -only-testing:PlayheadUITests/ScreensTests/testMainScreens -parallel-testing-enabled NO CODE_SIGNING_ALLOWED=NO test > ui.log 2>&1; ui=$?
+            -resultBundlePath UI.xcresult -only-testing:PlayheadUITests/ScreensTests/testFailedLookupKeepsPlaylists -only-testing:PlayheadUITests/ScreensTests/testMainScreens -parallel-testing-enabled NO CODE_SIGNING_ALLOWED=NO test > ui.log 2>&1; ui=$?
           mkdir -p shots
           xcrun xcresulttool export attachments --path UI.xcresult --output-path shots >/dev/null 2>&1
           # How iOS handled the sign-in windows.
