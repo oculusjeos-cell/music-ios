@@ -70,3 +70,29 @@ workflows:
           python3 -m pip install --quiet --disable-pip-version-check --user 'pyjwt[crypto]' >/dev/null 2>&1 || true
           KEY_PATH="$work/key.p8" python3 scripts/register-app-id.py
           exit 1
+
+  # One combined test run for when GitHub has had no Macs for hours. Not for repeat runs.
+  music-tests:
+    name: Core and screen tests
+    instance_type: mac_mini_m2
+    max_build_duration: 25
+    environment:
+      xcode: latest
+    scripts:
+      - name: Tests and screenshots
+        # Exits 1 on purpose, because the bridge only shows the log of failed steps.
+        script: |
+          set -uo pipefail
+          command -v xcodegen >/dev/null || brew install xcodegen >/dev/null
+          xcodegen generate >/dev/null
+          swift test --package-path Core > core.log 2>&1; core=$?
+          udid=$(xcrun simctl list devices available -j | python3 scripts/pick-simulator.py)
+          xcrun simctl boot "$udid"; xcrun simctl bootstatus "$udid" -b >/dev/null
+          xcodebuild -project Playhead.xcodeproj -scheme Playhead -destination "platform=iOS Simulator,id=$udid" \
+            -resultBundlePath UI.xcresult -parallel-testing-enabled NO CODE_SIGNING_ALLOWED=NO test > ui.log 2>&1; ui=$?
+          mkdir -p shots
+          xcrun xcresulttool export attachments --path UI.xcresult --output-path shots >/dev/null 2>&1
+          clear 2>/dev/null; echo "RESULT core=$core ui=$ui"
+          grep -E "error: |Executed" core.log ui.log | tail -15
+          SHOT_SIZE=560 SHOT_LINE=200000 python3 scripts/print-shots.py shots
+          exit 1

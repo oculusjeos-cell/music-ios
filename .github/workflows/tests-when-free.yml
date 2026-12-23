@@ -25,8 +25,12 @@ jobs:
               state=$(gh run view "$id" --json status,conclusion --jq '.status+" "+.conclusion' || echo unknown)
               echo "attempt $attempt run $id: $state"
               case "$state" in
-                in_progress*|completed\ success|completed\ failure) exit 0 ;;
-                completed*) break ;;
+                in_progress*|completed\ success) exit 0 ;;
+                completed*)
+                  # A dropped job also counts as failed, but no machine ever took it.
+                  runner=$(gh api "repos/$GH_REPO/actions/runs/$id/jobs" --jq '.jobs[0].runner_name // ""')
+                  [ -n "$runner" ] && exit 0
+                  break ;;
               esac
             done
           done
