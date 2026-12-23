@@ -20,3 +20,36 @@ workflows:
             -skipMacroValidation build-for-testing -quiet > build.log 2>&1 && status=0 || status=$?
           grep -E "error: " build.log | sort -u | head -70 || true
           exit $status
+
+  # TestFlight only. Run it for a commit whose full tests are already green on GitHub.
+  music-upload:
+    name: TestFlight upload
+    instance_type: mac_mini_m2
+    max_build_duration: 30
+    integrations:
+      app_store_connect: codemagic
+    environment: &release
+      xcode: latest
+      vars:
+        APP_SCHEME: Playhead
+        APP_BUNDLE_ID: com.playhead.music
+        BUILD_PREFIX: '1'
+    scripts:
+      - name: Generate Xcode project
+        script: |
+          set -euo pipefail
+          command -v xcodegen >/dev/null || brew install xcodegen
+          xcodegen generate
+      - name: Sign and upload to TestFlight
+        script: bash scripts/codemagic-testflight.sh
+
+  music-beta-check:
+    name: TestFlight check (compliance, internal testers)
+    instance_type: mac_mini_m2
+    max_build_duration: 10
+    integrations:
+      app_store_connect: codemagic
+    environment: *release
+    scripts:
+      - name: TestFlight report
+        script: bash scripts/codemagic-asc-beta.sh
