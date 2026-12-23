@@ -42,6 +42,8 @@ final class ScreensTests: XCTestCase {
         snap("8-search")
 
         // Sample songs have no audio, so playing one explains that and leaves it in the player.
+        // Some iOS versions fold the bar down to the last tab while searching.
+        if !app.tabBars.buttons["Home"].waitForExistence(timeout: 3) { app.tabBars.buttons["Library"].tap() }
         app.tabBars.buttons["Home"].tap()
         app.buttons["playMix"].tap()
         XCTAssertTrue(app.alerts.buttons["OK"].waitForExistence(timeout: 15))
