@@ -117,10 +117,30 @@ final class Importer {
     private func run() async {
         library.rematchMissing()
         var seen = Set<SongReference>()
-        let wanted = library.playlists.flatMap(\.missing).map(\.reference).filter { seen.insert($0).inserted }
+        var wanted = library.playlists.flatMap(\.missing).map(\.reference).filter { seen.insert($0).inserted }
         done = 0
         total = wanted.count
         var missed = 0
+
+        // Most songs carry an exact code, which is fast. Only the rest need a search each.
+        let coded = wanted.filter { $0.isrc != nil }
+        var matched = Set<SongReference>()
+        for start in stride(from: 0, to: coded.count, by: 25) {
+            if Task.isCancelled { message = "Stopped. You can pick this up again any time."; return }
+            let group = Array(coded[start..<min(start + 25, coded.count)])
+            let found: [String: [Track]]
+            do { found = try await retrying { try await AppleMusic.find(isrcs: group.compactMap(\.isrc)) } }
+            catch let error as AppleMusic.Failure { message = error.localizedDescription; return }
+            catch { break } // The search below still finds these.
+            for reference in group {
+                guard let options = found[reference.isrc ?? ""], let best = SongMatcher(tracks: options).match(reference) ?? options.first else { continue }
+                link(reference, to: library.add(best).id)
+                matched.insert(reference)
+                done += 1
+            }
+        }
+        wanted.removeAll(where: matched.contains)
+
         for start in stride(from: 0, to: wanted.count, by: 4) {
             if Task.isCancelled { message = "Stopped. You can pick this up again any time."; return }
             let group = Array(wanted[start..<min(start + 4, wanted.count)])
@@ -144,19 +164,25 @@ final class Importer {
     }
 
     private func findGroup(_ group: [SongReference]) async throws -> [(SongReference, Track?)] {
-        for attempt in 0..<4 {
-            do {
-                return try await withThrowingTaskGroup(of: (SongReference, Track?).self) { tasks in
-                    for reference in group { tasks.addTask { (reference, try await AppleMusic.find(reference)) } }
-                    return try await tasks.reduce(into: []) { $0.append($1) }
-                }
-            } catch let error as AppleMusic.Failure { throw error }
-            catch where attempt < 3 {
-                // Apple slows down apps that ask too fast. Waiting longer each time clears it.
-                try await Task.sleep(for: .seconds(2 << attempt))
+        try await retrying {
+            try await withThrowingTaskGroup(of: (SongReference, Track?).self) { tasks in
+                for reference in group { tasks.addTask { (reference, try await AppleMusic.find(reference)) } }
+                return try await tasks.reduce(into: []) { $0.append($1) }
             }
         }
-        return []
+    }
+
+    /// Apple slows down apps that ask too fast. Waiting longer each time clears it.
+    private func retrying<Found: Sendable>(_ work: @MainActor () async throws -> Found) async throws -> Found {
+        var wait = 2
+        while true {
+            do { return try await work() }
+            catch let error as AppleMusic.Failure { throw error }
+            catch where wait <= 8 {
+                try await Task.sleep(for: .seconds(wait))
+                wait *= 2
+            }
+        }
     }
 
     private func link(_ reference: SongReference, to id: UUID) {

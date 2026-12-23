@@ -57,6 +57,18 @@ final class ScreensTests: XCTestCase {
         snap("0-first-open")
     }
 
+    /// Opens the real login. Reaching Spotify's page proves the import page still loads and its button still works.
+    func testSpotifyLoginOpens() {
+        let app = XCUIApplication()
+        app.launchArguments = ["-uitest", "-empty"]
+        app.launch()
+        XCTAssertTrue(app.buttons["spotifyLogin"].waitForExistence(timeout: 30))
+        app.buttons["spotifyLogin"].tap()
+        let reached = app.webViews.textFields.firstMatch.waitForExistence(timeout: 60)
+        snap("11-spotify-login")
+        XCTAssertTrue(reached)
+    }
+
     private func snap(_ name: String) {
         let shot = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
         shot.name = name

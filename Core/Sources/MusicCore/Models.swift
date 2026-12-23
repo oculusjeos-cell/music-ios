@@ -82,8 +82,11 @@ public struct SongReference: Codable, Hashable, Sendable {
     public var artist: String
     public var album: String
     public var duration: TimeInterval?
+    /// The recording's worldwide code. It finds the exact same recording on another service.
+    public var isrc: String?
 
-    public init(title: String, artist: String, album: String = "", duration: TimeInterval? = nil) {
+    public init(title: String, artist: String, album: String = "", duration: TimeInterval? = nil, isrc: String? = nil) {
+        self.isrc = isrc
         self.title = title
         self.artist = artist
         self.album = album

@@ -36,6 +36,16 @@ enum AppleMusic {
         return SongMatcher(tracks: results).match(reference)
     }
 
+    /// Finds recordings by their worldwide code. Exact, and 25 songs at a time.
+    static func find(isrcs: [String]) async throws -> [String: [MusicCore.Track]] {
+        try await connect()
+        var found: [String: [MusicCore.Track]] = [:]
+        for song in try await MusicCatalogResourceRequest<Song>(matching: \.isrc, memberOf: isrcs).response().items {
+            if let isrc = song.isrc?.uppercased() { found[isrc, default: []].append(track(from: song, inLibrary: true)) }
+        }
+        return found
+    }
+
     static func track(from song: Song, inLibrary: Bool) -> MusicCore.Track {
         var quality = AudioQuality.lossy
         if song.audioVariants?.contains(.lossless) == true { quality = .lossless }

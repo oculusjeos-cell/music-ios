@@ -121,10 +121,11 @@ public enum SpotifyAPI {
         let artists: [Artist]
         let album: Album?
         let duration_ms: Double?
+        let external_ids: [String: String]?
 
         public var reference: SongReference {
             SongReference(title: name, artist: artists.map(\.name).joined(separator: ", "), album: album?.name ?? "",
-                          duration: duration_ms.map { $0 / 1000 })
+                          duration: duration_ms.map { $0 / 1000 }, isrc: external_ids?["isrc"])
         }
     }
 }

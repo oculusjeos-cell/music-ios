@@ -262,7 +262,8 @@ final class Library {
 
     /// "A feat. B" and "A, B" are both filed under A.
     private func mainArtist(_ track: Track) -> String {
-        track.artist.components(separatedBy: ", ")[0]
+        // The comma in "Tyler, The Creator" is part of the name.
+        track.artist.replacingOccurrences(of: #", (?!The ).*$"#, with: "", options: .regularExpression)
             .replacingOccurrences(of: #"(?i)\s+(feat\.?|ft\.?)\s.*$"#, with: "", options: .regularExpression)
     }
 

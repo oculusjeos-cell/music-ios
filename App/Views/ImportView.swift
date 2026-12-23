@@ -27,7 +27,6 @@ struct ImportView: View {
             } else if let text = note ?? importer.message { Section { Text(text) } }
 
             Section {
-                if let name = spotify.accountName { Label("Logged in as \(name)", systemImage: "checkmark.circle.fill").foregroundStyle(.green) }
                 SpotifyButton().listRowInsets(EdgeInsets()).listRowBackground(Color.clear)
             } footer: { Text("Brings in all your playlists and liked songs.") }
 
@@ -51,6 +50,13 @@ struct ImportView: View {
                 }
                 .disabled(importer.isSyncing)
             } footer: { Text("After the first time, this happens by itself each time you open the app.") }
+
+            // Direct login, only in builds that carry their own Spotify client ID.
+            if !SpotifyLogin.clientID.isEmpty {
+                Section {
+                    Button("Log in directly") { Task { await importer.importFromSpotify(spotify) } }.disabled(spotify.isBusy || importer.isRunning)
+                }
+            }
 
             Section {
                 Button("Choose Spotify data files") { picker = .spotify; showsPicker = true }.disabled(importer.isRunning)
@@ -84,20 +90,17 @@ struct ImportView: View {
 /// The one-tap way in: opens Spotify's own login page, then imports everything.
 struct SpotifyButton: View {
     @Environment(Importer.self) private var importer
-    @Environment(SpotifyLogin.self) private var spotify
+    @State private var showsLogin = false
 
     var body: some View {
-        Button { Task { await importer.importFromSpotify(spotify) } } label: {
-            HStack(spacing: 10) {
-                if spotify.isBusy { ProgressView().tint(.black) }
-                Text(spotify.isBusy ? "Reading your playlists" : spotify.isConnected ? "Import again from Spotify" : "Log in with Spotify")
-            }
-            .font(.headline).foregroundStyle(.black)
-            .frame(maxWidth: .infinity, minHeight: 54)
-            .background(Color(red: 0.12, green: 0.84, blue: 0.38), in: .capsule)
+        Button { showsLogin = true } label: {
+            Text("Log in with Spotify").font(.headline).foregroundStyle(.black)
+                .frame(maxWidth: .infinity, minHeight: 54)
+                .background(Color(red: 0.12, green: 0.84, blue: 0.38), in: .capsule)
         }
         .buttonStyle(.plain)
-        .disabled(spotify.isBusy || importer.isRunning)
+        .disabled(importer.isRunning)
         .accessibilityIdentifier("spotifyLogin")
+        .fullScreenCover(isPresented: $showsLogin) { SpotifyImportView() }
     }
 }

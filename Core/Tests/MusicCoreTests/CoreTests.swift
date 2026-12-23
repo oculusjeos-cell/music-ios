@@ -278,3 +278,19 @@ final class AppleLibrarySyncTests: XCTestCase {
         XCTAssertEqual(try JSONDecoder().decode(Playlist.self, from: Data(json.utf8)).name, "Old")
     }
 }
+
+final class ExportifyTests: XCTestCase {
+    func testReadsAFullExport() throws {
+        let zip = Data(base64Encoded: "UEsDBBQAAAAAABQpl10vr/VhsAEAALABAAAJAAAAbGlrZWQuY3N277u/IlRyYWNrIFVSSSIsIlRyYWNrIE5hbWUiLCJBcnRpc3QgVVJJKHMpIiwiQXJ0aXN0IE5hbWUocykiLCJBbGJ1bSBVUkkiLCJBbGJ1bSBOYW1lIiwiQWxidW0gQXJ0aXN0IFVSSShzKSIsIkFsYnVtIEFydGlzdCBOYW1lKHMpIiwiQWxidW0gUmVsZWFzZSBEYXRlIiwiQWxidW0gSW1hZ2UgVVJMIiwiRGlzYyBOdW1iZXIiLCJUcmFjayBOdW1iZXIiLCJUcmFjayBEdXJhdGlvbiAobXMpIiwiVHJhY2sgUHJldmlldyBVUkwiLCJFeHBsaWNpdCIsIlBvcHVsYXJpdHkiLCJJU1JDIiwiQWRkZWQgQnkiLCJBZGRlZCBBdCIKInNwb3RpZnk6dHJhY2s6MSIsIlNheSAiIkhpIiIsIG5vdyIsInUiLCJBXCwgQiIsInUiLCJMMSIsInUiLCJBXCwgQiIsIjIwMjAiLCIiLCIxIiwiMSIsIjIwMDAwMCIsIiIsImZhbHNlIiwiNSIsIlVTQUJDMjQwMDAwMSIsIm1lIiwiMjAyMCIKUEsDBBQAAAAAABQpl10fS8GoIQAAACEAAAAQAAAAc2F2ZWRfYWxidW1zLmNzdiJBbGJ1bSBVUkkiLCJBbGJ1bSBOYW1lIgoieCIsInkiClBLAwQUAAAAAAAUKZdd6/CG75MBAACTAQAAFQAAAGxhdGVfbmlnaHRfZHJpdmVzLmNzdiJUcmFjayBVUkkiLCJUcmFjayBOYW1lIiwiQXJ0aXN0IFVSSShzKSIsIkFydGlzdCBOYW1lKHMpIiwiQWxidW0gVVJJIiwiQWxidW0gTmFtZSIsIkFsYnVtIEFydGlzdCBVUkkocykiLCJBbGJ1bSBBcnRpc3QgTmFtZShzKSIsIkFsYnVtIFJlbGVhc2UgRGF0ZSIsIkFsYnVtIEltYWdlIFVSTCIsIkRpc2MgTnVtYmVyIiwiVHJhY2sgTnVtYmVyIiwiVHJhY2sgRHVyYXRpb24gKG1zKSIsIlRyYWNrIFByZXZpZXcgVVJMIiwiRXhwbGljaXQiLCJQb3B1bGFyaXR5IiwiSVNSQyIsIkFkZGVkIEJ5IiwiQWRkZWQgQXQiCiJzcG90aWZ5OnRyYWNrOjEiLCJDYWbDqQpUd28iLCJ1IiwiQyIsInUiLCJMMiIsInUiLCJDIiwiMjAyMCIsIiIsIjEiLCIxIiwiMjAwMDAwIiwiIiwiZmFsc2UiLCI1IiwiIiwibWUiLCIyMDIwIgpQSwECFAMUAAAAAAAUKZddL6/1YbABAACwAQAACQAAAAAAAAAAAAAAgAEAAAAAbGlrZWQuY3N2UEsBAhQDFAAAAAAAFCmXXR9LwaghAAAAIQAAABAAAAAAAAAAAAAAAIAB1wEAAHNhdmVkX2FsYnVtcy5jc3ZQSwECFAMUAAAAAAAUKZdd6/CG75MBAACTAQAAFQAAAAAAAAAAAAAAgAEmAgAAbGF0ZV9uaWdodF9kcml2ZXMuY3N2UEsFBgAAAAADAAMAuAAAAOwDAAAAAA==")!
+        XCTAssertEqual(try ExportifyFile.read(zip), [
+            ImportedPlaylist(name: "Liked Songs", isLikedSongs: true, songs: [
+                SongReference(title: "Say \"Hi\", now", artist: "A, B", album: "L1", duration: 200, isrc: "USABC2400001")]),
+            ImportedPlaylist(name: "Late Night Drives", songs: [SongReference(title: "Caf\u{e9}\nTwo", artist: "C", album: "L2", duration: 200)]),
+        ])
+    }
+
+    func testRejectsDamagedFiles() {
+        XCTAssertThrowsError(try ExportifyFile.read(Data("hello".utf8)))
+        XCTAssertThrowsError(try ExportifyFile.read(Data(repeating: 0, count: 100)))
+    }
+}
