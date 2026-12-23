@@ -13,9 +13,9 @@ struct ImportView: View {
     @State private var showsPicker = false
     @State private var note: String?
     @State private var isCopying = false
+    @State private var showsMore = false
 
     var body: some View {
-        @Bindable var spotify = spotify
         Form {
             if importer.isRunning {
                 Section {
@@ -27,25 +27,36 @@ struct ImportView: View {
             } else if let text = note ?? importer.message { Section { Text(text) } }
 
             Section {
-                TextField("Client ID", text: $spotify.clientID).textInputAutocapitalization(.never).autocorrectionDisabled()
-                Button(spotify.isConnected ? "Import again from Spotify" : "Log in with Spotify") { importFromSpotify() }
-                    .disabled(spotify.clientID.isEmpty || spotify.isBusy || importer.isRunning)
-                if spotify.isBusy { HStack { ProgressView(); Text("Reading your playlists") } }
-            } header: { Text("Spotify login") } footer: {
-                Text("Make a free app at developer.spotify.com/dashboard, add \(SpotifyLogin.redirect) as its redirect address, and paste its client ID here. Needs Premium.")
-            }
-
-            Section {
-                Button("Choose Spotify data files") { picker = .spotify; showsPicker = true }.disabled(importer.isRunning)
-            } header: { Text("Spotify data file") } footer: {
-                Text("No login needed. Ask for your data on Spotify's privacy page, unzip what they email you, then choose Playlist1.json and YourLibrary.json. Add the StreamingHistory files too, so your mixes know your taste from day one.")
-            }
+                if let name = spotify.accountName { Label("Logged in as \(name)", systemImage: "checkmark.circle.fill").foregroundStyle(.green) }
+                SpotifyButton().listRowInsets(EdgeInsets()).listRowBackground(Color.clear)
+            } footer: { Text("Brings in all your playlists and liked songs.") }
 
             Section {
                 Button("Choose audio files") { picker = .audio; showsPicker = true }.disabled(isCopying)
                 if isCopying { HStack { ProgressView(); Text("Copying songs") } }
             } header: { Text("Your own files") } footer: {
                 Text("From this phone, Google Drive or iCloud. FLAC and ALAC are kept exactly as they are and always play offline.")
+            }
+
+            Section { Toggle("Show other ways to import", isOn: $showsMore.animation()) }
+
+            if showsMore {
+            Section {
+                Button { Task { await importer.syncAppleMusic() } } label: {
+                    HStack {
+                        Text(importer.isLinked ? "Update from Apple Music now" : "Use my Apple Music library").fontWeight(.semibold)
+                        Spacer()
+                        if importer.isSyncing { ProgressView() }
+                    }
+                }
+                .disabled(importer.isSyncing)
+            } footer: { Text("After the first time, this happens by itself each time you open the app.") }
+
+            Section {
+                Button("Choose Spotify data files") { picker = .spotify; showsPicker = true }.disabled(importer.isRunning)
+            } header: { Text("Spotify data file") } footer: {
+                Text("No login needed. Ask for your data on Spotify's privacy page, unzip what they email you, then choose Playlist1.json and YourLibrary.json. Add the StreamingHistory files too, so your mixes know your taste from day one.")
+            }
             }
         }
         .navigationTitle("Import music")
@@ -58,14 +69,6 @@ struct ImportView: View {
         }
     }
 
-    private func importFromSpotify() {
-        note = nil
-        Task {
-            do { importer.add(try await spotify.fetchPlaylists(), origin: .spotifyLogin); importer.findSongs() }
-            catch { note = error.localizedDescription }
-        }
-    }
-
     private func copy(_ urls: [URL]) {
         isCopying = true
         Task {
@@ -75,5 +78,26 @@ struct ImportView: View {
             note = failed.isEmpty ? "Added \(urls.count) songs." : "Couldn't add: \(failed.joined(separator: ", "))"
             await library.measureSound()
         }
+    }
+}
+
+/// The one-tap way in: opens Spotify's own login page, then imports everything.
+struct SpotifyButton: View {
+    @Environment(Importer.self) private var importer
+    @Environment(SpotifyLogin.self) private var spotify
+
+    var body: some View {
+        Button { Task { await importer.importFromSpotify(spotify) } } label: {
+            HStack(spacing: 10) {
+                if spotify.isBusy { ProgressView().tint(.black) }
+                Text(spotify.isBusy ? "Reading your playlists" : spotify.isConnected ? "Import again from Spotify" : "Log in with Spotify")
+            }
+            .font(.headline).foregroundStyle(.black)
+            .frame(maxWidth: .infinity, minHeight: 54)
+            .background(Color(red: 0.12, green: 0.84, blue: 0.38), in: .capsule)
+        }
+        .buttonStyle(.plain)
+        .disabled(spotify.isBusy || importer.isRunning)
+        .accessibilityIdentifier("spotifyLogin")
     }
 }

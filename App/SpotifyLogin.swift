@@ -9,9 +9,11 @@ import Security
 final class SpotifyLogin: NSObject {
     static let redirect = "playhead://spotify"
 
-    var clientID = UserDefaults.standard.string(forKey: "spotifyClientID") ?? "" {
-        didSet { UserDefaults.standard.set(clientID, forKey: "spotifyClientID") }
-    }
+    /// Names this app to Spotify. It is public by design, the sign-in is protected by PKCE instead of a secret.
+    static let clientID = Bundle.main.object(forInfoDictionaryKey: "SpotifyClientID") as? String ?? ""
+
+    /// The name on the Spotify account that is logged in.
+    private(set) var accountName = UserDefaults.standard.string(forKey: "spotifyName")
     private(set) var isConnected = Keychain.read("spotifyRefresh") != nil
     private(set) var isBusy = false
 
@@ -23,7 +25,7 @@ final class SpotifyLogin: NSObject {
         case refused(Int), cancelled
         var errorDescription: String? {
             switch self {
-            case .refused(403): "Spotify refused. The account that made the client ID needs Premium, and your account must be on its user list."
+            case .refused(403): "Spotify refused this account. It has to be on the app's user list at developer.spotify.com, and the app's owner needs Premium."
             case .refused(429): "Spotify's limit was reached. Try again later."
             case .refused(let code): "Spotify returned an error (\(code)). Try signing in again."
             case .cancelled: "Sign-in was cancelled."
@@ -35,6 +37,7 @@ final class SpotifyLogin: NSObject {
         isBusy = true
         defer { isBusy = false }
         let token = try await accessToken()
+        await readName(token)
         let liked: [SpotifyAPI.SavedTrack] = try await all("https://api.spotify.com/v1/me/tracks?limit=50", token)
         var result = [ImportedPlaylist(name: "Liked Songs", isLikedSongs: true, songs: liked.compactMap { $0.track?.reference })]
         let lists: [SpotifyAPI.PlaylistSummary] = try await all("https://api.spotify.com/v1/me/playlists?limit=50", token)
@@ -51,7 +54,18 @@ final class SpotifyLogin: NSObject {
 
     func disconnect() {
         Keychain.write("spotifyRefresh", nil)
+        UserDefaults.standard.removeObject(forKey: "spotifyName")
+        accountName = nil
         isConnected = false
+    }
+
+    private func readName(_ token: String) async {
+        struct Me: Decodable { let display_name: String?; let id: String? }
+        var request = URLRequest(url: URL(string: "https://api.spotify.com/v1/me")!)
+        request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+        guard let data = try? await send(request), let me = try? JSONDecoder().decode(Me.self, from: data) else { return }
+        accountName = me.display_name ?? me.id
+        UserDefaults.standard.set(accountName, forKey: "spotifyName")
     }
 
     private func all<Item: Decodable>(_ address: String, _ token: String) async throws -> [Item] {
@@ -88,12 +102,15 @@ final class SpotifyLogin: NSObject {
         let verifier = Self.random(), state = Self.random()
         let challenge = Self.urlSafe(Data(SHA256.hash(data: Data(verifier.utf8))))
         var link = URLComponents(string: "https://accounts.spotify.com/authorize")!
-        link.queryItems = ["client_id": clientID, "response_type": "code", "redirect_uri": Self.redirect, "state": state,
+        link.queryItems = ["client_id": Self.clientID, "response_type": "code", "redirect_uri": Self.redirect, "state": state,
                            "scope": "user-library-read playlist-read-private playlist-read-collaborative",
                            "code_challenge_method": "S256", "code_challenge": challenge].map { URLQueryItem(name: $0, value: $1) }
         let answer: URL = try await withCheckedThrowingContinuation { continuation in
             let session = ASWebAuthenticationSession(url: link.url!, callbackURLScheme: "playhead") { url, error in
-                if let url { continuation.resume(returning: url) } else { continuation.resume(throwing: error ?? Failure.cancelled) }
+                if let url { continuation.resume(returning: url) } else {
+                    let closed = (error as? ASWebAuthenticationSessionError)?.code == .canceledLogin
+                    continuation.resume(throwing: closed ? Failure.cancelled : error ?? Failure.cancelled)
+                }
             }
             session.presentationContextProvider = self
             self.session = session
@@ -110,7 +127,7 @@ final class SpotifyLogin: NSObject {
         request.httpMethod = "POST"
         request.setValue("application/x-www-form-urlencoded", forHTTPHeaderField: "Content-Type")
         let safe = CharacterSet.alphanumerics.union(CharacterSet(charactersIn: "-._~"))
-        request.httpBody = Data(fields.merging(["client_id": clientID]) { a, _ in a }
+        request.httpBody = Data(fields.merging(["client_id": Self.clientID]) { a, _ in a }
             .map { "\($0)=\($1.addingPercentEncoding(withAllowedCharacters: safe) ?? "")" }.joined(separator: "&").utf8)
         let token = try JSONDecoder().decode(Token.self, from: try await send(request))
         if let refresh = token.refresh_token { Keychain.write("spotifyRefresh", refresh) }

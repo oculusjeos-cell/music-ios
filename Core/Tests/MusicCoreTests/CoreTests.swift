@@ -223,3 +223,58 @@ final class RecommenderTests: XCTestCase {
         XCTAssertGreaterThan(smart, shuffle * 1.6)
     }
 }
+
+final class AppleLibrarySyncTests: XCTestCase {
+    func song(_ name: String, catalog: String? = nil) -> Track { Track(title: name, artist: "A", album: "L", appleID: catalog, libraryID: "i." + name) }
+
+    func testFirstSyncFillsLibraryPlaylistsAndLikes() {
+        var sync = AppleLibrarySync(tracks: [], playlists: [Playlist(name: "Liked Songs", isLikedSongs: true)])
+        sync.merge(songs: [song("1"), song("2")], playlists: [ApplePlaylist(id: "p1", name: "Gym", songs: [song("2"), song("3")]),
+                                                              ApplePlaylist(id: "p2", name: "Favorite Songs", songs: [song("1")])])
+        XCTAssertEqual(sync.tracks.map(\.title), ["1", "2", "3"])
+        XCTAssertEqual(sync.playlists.map(\.name), ["Liked Songs", "Gym"])
+        XCTAssertEqual(sync.playlists[0].entries.compactMap(\.trackID), [sync.tracks[0].id])
+        XCTAssertEqual(sync.playlists[1].entries.count, 2)
+    }
+
+    func testSyncingAgainChangesNothing() {
+        var sync = AppleLibrarySync(tracks: [], playlists: [Playlist(name: "Liked Songs", isLikedSongs: true)])
+        let lists = [ApplePlaylist(id: "p1", name: "Gym", songs: [song("2"), song("2")]), ApplePlaylist(id: "p2", name: "Favorite Songs", songs: [song("1")])]
+        sync.merge(songs: [song("1")], playlists: lists)
+        let first = sync
+        sync.merge(songs: [song("1")], playlists: lists)
+        XCTAssertEqual(sync.tracks, first.tracks)
+        XCTAssertEqual(sync.playlists.map { $0.entries.map(\.trackID) }, first.playlists.map { $0.entries.map(\.trackID) })
+        XCTAssertEqual(Set(sync.playlists[1].entries.map(\.id)).count, 2)
+    }
+
+    func testKeepsWhatTheUserChangedHere() {
+        var sync = AppleLibrarySync(tracks: [], playlists: [Playlist(name: "Liked Songs", isLikedSongs: true)])
+        let lists = [ApplePlaylist(id: "p1", name: "Gym", songs: [song("1")]), ApplePlaylist(id: "p2", name: "Old", songs: [song("1")]),
+                     ApplePlaylist(id: "p3", name: "Favorite Songs", songs: [song("1")])]
+        sync.merge(songs: [song("1"), song("2")], playlists: lists)
+        let extra = sync.tracks[1]
+        sync.playlists[1].entries.append(PlaylistEntry(trackID: extra.id, reference: SongReference(title: "2", artist: "A"), addedHere: true))
+        sync.playlists.removeAll { $0.name == "Old" }
+        sync.playlists[0].entries = []
+        sync.hidden = [AppleLibrarySync.playlistKey("p2"), AppleLibrarySync.likeKey(song("1"))!]
+        sync.merge(songs: [song("1"), song("2")], playlists: lists)
+        XCTAssertEqual(sync.playlists.map(\.name), ["Liked Songs", "Gym"])
+        XCTAssertTrue(sync.playlists[0].entries.isEmpty)
+        XCTAssertEqual(sync.playlists[1].entries.last?.trackID, extra.id)
+    }
+
+    func testJoinsSongsAlreadyFoundInTheCatalog() {
+        let found = Track(title: "1", artist: "A", album: "L", appleID: "99")
+        var sync = AppleLibrarySync(tracks: [found], playlists: [])
+        sync.merge(songs: [song("1", catalog: "99")], playlists: [])
+        XCTAssertEqual(sync.tracks.count, 1)
+        XCTAssertEqual(sync.tracks[0].libraryID, "i.1")
+    }
+
+    /// Libraries saved by the first release have none of the new fields.
+    func testReadsOldPlaylists() throws {
+        let json = #"{"id":"6F1B0B0E-58C5-4C5A-9A55-0B8D3C1C1D11","name":"Old","origin":"local","isLikedSongs":false,"entries":[]}"#
+        XCTAssertEqual(try JSONDecoder().decode(Playlist.self, from: Data(json.utf8)).name, "Old")
+    }
+}

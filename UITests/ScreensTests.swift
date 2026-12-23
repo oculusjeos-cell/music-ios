@@ -23,7 +23,7 @@ final class ScreensTests: XCTestCase {
 
         app.buttons["Add"].tap()
         app.buttons["Import music"].tap()
-        XCTAssertTrue(app.buttons["Choose Spotify data files"].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.buttons["spotifyLogin"].waitForExistence(timeout: 10))
         snap("6-import")
         app.buttons["Done"].tap()
 
@@ -47,6 +47,14 @@ final class ScreensTests: XCTestCase {
         app.buttons["Queue"].tap()
         XCTAssertTrue(app.staticTexts["Up next"].waitForExistence(timeout: 5))
         snap("10-queue")
+    }
+
+    func testFirstOpen() {
+        let app = XCUIApplication()
+        app.launchArguments = ["-uitest", "-empty"]
+        app.launch()
+        XCTAssertTrue(app.buttons["spotifyLogin"].waitForExistence(timeout: 30))
+        snap("0-first-open")
     }
 
     private func snap(_ name: String) {

@@ -9,6 +9,8 @@ settings:
     SWIFT_STRICT_CONCURRENCY: minimal
     MARKETING_VERSION: '1.0'
     CURRENT_PROJECT_VERSION: '1'
+    # Public by design, not a secret.
+    SPOTIFY_CLIENT_ID: ''
 packages:
   MusicCore:
     path: Core

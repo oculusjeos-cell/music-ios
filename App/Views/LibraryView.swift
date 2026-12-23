@@ -220,7 +220,7 @@ struct PlaylistView: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 Menu("More", systemImage: "ellipsis") {
-                    Button("Save offline", systemImage: "arrow.down.circle") { saveOffline(tracks, name: list.name) }
+                    Button("Save offline", systemImage: "arrow.down.circle") { saveOffline(tracks, list) }
                         .disabled(isSaving || tracks.allSatisfy(\.isOffline))
                     Button("Start a mix from this", systemImage: "sparkles") { player.startMix(seeds: Array(tracks.shuffled().prefix(20))) }
                         .disabled(tracks.isEmpty)
@@ -239,12 +239,17 @@ struct PlaylistView: View {
         return "\(tracks.count) songs, " + (minutes < 60 ? "\(minutes) min" : "\(minutes / 60) hr \(minutes % 60) min")
     }
 
-    private func saveOffline(_ tracks: [Track], name: String) {
+    private func saveOffline(_ tracks: [Track], _ list: Playlist) {
+        let name = list.name
         isSaving = true
         Task {
             do {
-                try await AppleMusic.sendToMusicApp(tracks.filter { $0.localFile == nil }, name: name)
-                offlineNote = "\(name) is now in Apple's Music app. Open it there and tap the download arrow once. The songs then play here without a connection."
+                // Playlists that came from Apple Music are already there.
+                if list.appleID == nil {
+                    let id = try await AppleMusic.sendToMusicApp(tracks.filter { $0.localFile == nil }, name: name)
+                    library.updatePlaylist(list.id) { if !$0.isLikedSongs { $0.appleID = id } }
+                }
+                offlineNote = "\(name) is in Apple's Music app. Open it there and tap the download arrow once. The songs then play here without a connection."
             } catch { offlineNote = error.localizedDescription }
             isSaving = false
         }

@@ -4,6 +4,7 @@ import SwiftUI
 struct HomeView: View {
     @Environment(Library.self) private var library
     @Environment(Player.self) private var player
+    @Environment(Importer.self) private var importer
     @State private var picks: [Recommender.Pick] = []
     @State private var fresh: [Recommender.Pick] = []
     @State private var showsImport = false
@@ -12,6 +13,11 @@ struct HomeView: View {
         @Bindable var player = player
         ScrollView {
             VStack(alignment: .leading, spacing: 28) {
+                if importer.isRunning {
+                    ProgressView(value: Double(importer.done), total: Double(max(importer.total, 1))) {
+                        Text("Bringing your songs in: \(importer.done) of \(importer.total)").font(.subheadline)
+                    }
+                }
                 if library.tracks.isEmpty { welcome } else {
                     quickGrid
                     mixCard(adventure: $player.adventure)
@@ -33,11 +39,12 @@ struct HomeView: View {
     private var welcome: some View {
         VStack(alignment: .leading, spacing: 14) {
             Text("Bring your music over").font(.largeTitle.bold())
-            Text("Import your Spotify playlists and liked songs. They play from Apple Music in the best quality it has, or from your own files.")
-                .foregroundStyle(.secondary)
-            Button { showsImport = true } label: { Text("Import music").frame(maxWidth: .infinity) }
-                .buttonStyle(.borderedProminent).controlSize(.large).fontWeight(.semibold)
+            Text("Log in once and all your playlists and liked songs come with you.").foregroundStyle(.secondary)
+            SpotifyButton()
+            Button("Other ways to add music") { showsImport = true }.frame(maxWidth: .infinity)
+            if let message = importer.message { Text(message).font(.subheadline).foregroundStyle(.secondary) }
         }
+        .controlSize(.large).fontWeight(.semibold)
         .padding(.top, 60)
     }
 

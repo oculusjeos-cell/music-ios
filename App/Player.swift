@@ -198,7 +198,7 @@ final class Player: NSObject {
     /// The current song plus the Apple Music songs right after it.
     private func appleRun() -> [MusicCore.Track] {
         let ids = [queue.current].compactMap { $0 } + (queue.repeatMode == .one ? [] : queue.upNext.prefix(60))
-        return Array(ids.compactMap { library.byID[$0] }.prefix { $0.localFile == nil && $0.appleID != nil })
+        return Array(ids.compactMap { library.byID[$0] }.prefix { $0.localFile == nil && $0.isOnAppleMusic })
     }
 
     private func playApple(resumeAt: TimeInterval) async {

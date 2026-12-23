@@ -14,7 +14,52 @@ final class Importer {
     @ObservationIgnored private var task: Task<Void, Never>?
     @ObservationIgnored private var pendingHistory: [ImportedListen] = []
 
+    private(set) var isSyncing = false
+    @ObservationIgnored private var lastSync = Date.distantPast
+    private(set) var isLinked = UserDefaults.standard.bool(forKey: "appleLibrary")
+
     init(library: Library) { self.library = library }
+
+    /// Brings in the user's Apple Music library. After the first time it repeats by itself when the app opens.
+    func syncAppleMusic() async {
+        guard !isSyncing else { return }
+        isSyncing = true
+        defer { isSyncing = false }
+        message = nil
+        do {
+            let found = try await AppleMusic.userLibrary()
+            library.mergeAppleLibrary(songs: found.songs, playlists: found.playlists)
+            isLinked = true
+            UserDefaults.standard.set(true, forKey: "appleLibrary")
+            lastSync = Date()
+            message = found.songs.isEmpty && found.playlists.isEmpty
+                ? "Your Apple Music library is empty on this phone. Turn on Sync Library in Settings, Apps, Music, then try again."
+                : "Your Apple Music library is here. New songs and playlists show up on their own."
+        } catch { message = error.localizedDescription; return }
+        await AppleMusic.refreshDownloads(in: library)
+        Task { await addDetails() }
+    }
+
+    func syncIfNeeded() async {
+        guard isLinked, Date().timeIntervalSince(lastSync) > 300 else { return }
+        await syncAppleMusic()
+        message = nil
+    }
+
+    private func addDetails() async {
+        let bare = library.tracks.filter { $0.artworkURL == nil && $0.localFile == nil && $0.isOnAppleMusic }
+        let known = bare.filter { $0.appleID != nil }
+        for start in stride(from: 0, to: known.count, by: 100) {
+            guard let details = try? await AppleMusic.details(for: Array(known[start..<min(start + 100, known.count)])) else { return }
+            library.addDetails(details)
+        }
+        // A few hundred per launch keeps Apple from slowing the app down.
+        for track in bare.filter({ $0.appleID == nil }).prefix(300) {
+            let reference = SongReference(title: track.title, artist: track.artist, album: track.album, duration: track.duration)
+            guard let match = try? await AppleMusic.find(reference) else { continue }
+            library.addDetails([track.id: match])
+        }
+    }
 
     func addSpotifyFiles(_ urls: [URL]) {
         var lists = 0, unreadable = 0
@@ -46,6 +91,16 @@ final class Importer {
                 library.addPlaylist(Playlist(name: list.name, origin: origin, isLikedSongs: list.isLikedSongs, entries: entries))
             }
         }
+    }
+
+    /// Logs in if needed, then brings in every playlist and the liked songs.
+    func importFromSpotify(_ spotify: SpotifyLogin) async {
+        message = nil
+        do {
+            let lists = try await spotify.fetchPlaylists()
+            add(lists, origin: .spotifyLogin)
+            findSongs()
+        } catch SpotifyLogin.Failure.cancelled {} catch { message = error.localizedDescription }
     }
 
     func findSongs() {

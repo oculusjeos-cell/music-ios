@@ -47,50 +47,109 @@ enum AppleMusic {
                                artworkURL: song.artwork?.url(width: 600, height: 600), quality: quality, inLibrary: inLibrary)
     }
 
-    /// Playable songs, in the order asked for. Downloaded copies are used first because they need no connection.
+    /// Playable songs, in the order asked for. Copies in the user's library come first because downloads there need no connection.
     static func playable(_ tracks: [MusicCore.Track]) async throws -> [(track: MusicCore.Track, song: Song)] {
         try await connect()
+        var found: [UUID: Song] = [:]
+        let ids = tracks.compactMap(\.libraryID).map { MusicItemID($0) }
+        if !ids.isEmpty {
+            var request = MusicLibraryRequest<Song>()
+            request.filter(matching: \.id, memberOf: ids)
+            let songs = (try? await request.response().items).map(Array.init) ?? []
+            let byID = Dictionary(songs.map { ($0.id.rawValue, $0) }, uniquingKeysWith: { a, _ in a })
+            for track in tracks { found[track.id] = track.libraryID.flatMap { byID[$0] } }
+        }
+        let missing = tracks.filter { found[$0.id] == nil && $0.appleID != nil }
+        do {
+            let catalog = try await catalogSongs(missing.compactMap(\.appleID))
+            for track in missing { found[track.id] = track.appleID.flatMap { catalog[$0] } }
+        } catch where !found.isEmpty {}
+        return tracks.compactMap { track in found[track.id].map { (track, $0) } }
+    }
+
+    private static func catalogSongs(_ ids: [String]) async throws -> [String: Song] {
         var found: [String: Song] = [:]
-        let offline = tracks.filter(\.isAppleDownload)
-        if !offline.isEmpty {
-            let downloads = try await downloadedSongs()
-            for track in offline { found[track.appleID ?? ""] = downloads[songKey(track.title, track.artist, track.album)] }
+        for start in stride(from: 0, to: ids.count, by: 100) {
+            let batch = ids[start..<min(start + 100, ids.count)].map { MusicItemID($0) }
+            for song in try await MusicCatalogResourceRequest<Song>(matching: \.id, memberOf: batch).response().items { found[song.id.rawValue] = song }
         }
-        let missing = tracks.compactMap(\.appleID).filter { found[$0] == nil }
-        for start in stride(from: 0, to: missing.count, by: 100) {
-            let ids = missing[start..<min(start + 100, missing.count)].map { MusicItemID($0) }
-            do {
-                for song in try await MusicCatalogResourceRequest<Song>(matching: \.id, memberOf: ids).response().items {
-                    found[song.id.rawValue] = song
-                }
-            } catch where !found.isEmpty { break }
+        return found
+    }
+
+    // MARK: The user's library
+
+    /// Everything in the user's Apple Music library, including what Apple's Spotify transfer put there.
+    static func userLibrary() async throws -> (songs: [MusicCore.Track], playlists: [ApplePlaylist]) {
+        try await connect()
+        var songRequest = MusicLibraryRequest<Song>()
+        songRequest.limit = 50_000
+        let songs = try await songRequest.response().items.map(libraryTrack)
+        var listRequest = MusicLibraryRequest<MusicKit.Playlist>()
+        listRequest.limit = 5_000
+        var playlists: [ApplePlaylist] = []
+        for list in try await listRequest.response().items {
+            guard var page = try? await list.with([.tracks], preferredSource: .library).tracks else { continue }
+            var tracks = Array(page)
+            while page.hasNextBatch, let next = try? await page.nextBatch() { tracks += next; page = next }
+            playlists.append(ApplePlaylist(id: list.id.rawValue, name: list.name, songs: tracks.compactMap {
+                if case .song(let song) = $0 { return libraryTrack(song) }
+                return nil
+            }))
         }
-        return tracks.compactMap { track in track.appleID.flatMap { found[$0] }.map { (track, $0) } }
+        return (songs, playlists)
+    }
+
+    private static func libraryTrack(_ song: Song) -> MusicCore.Track {
+        var track = track(from: song, inLibrary: true)
+        track.libraryID = song.id.rawValue
+        track.appleID = catalogID(song)
+        // Library covers use an address only Apple's own views can open, and library songs don't state their quality.
+        if track.artworkURL?.scheme != "https" { track.artworkURL = nil }
+        if song.audioVariants == nil { track.quality = nil }
+        return track
+    }
+
+    /// A library song knows its catalog id only inside its play parameters.
+    private static func catalogID(_ song: Song) -> String? {
+        guard let parameters = song.playParameters, let data = try? JSONEncoder().encode(parameters),
+              let fields = try? JSONSerialization.jsonObject(with: data) as? [String: Any], let id = fields["catalogId"] else { return nil }
+        return "\(id)"
+    }
+
+    /// Looks up covers, genres and quality in the catalog for songs that lack them.
+    static func details(for tracks: [MusicCore.Track]) async throws -> [UUID: MusicCore.Track] {
+        let catalog = try await catalogSongs(tracks.compactMap(\.appleID))
+        var result: [UUID: MusicCore.Track] = [:]
+        for track in tracks { result[track.id] = track.appleID.flatMap { catalog[$0] }.map { AppleMusic.track(from: $0, inLibrary: true) } }
+        return result
     }
 
     // MARK: Offline
 
     private static func songKey(_ title: String, _ artist: String, _ album: String) -> String { "\(title)|\(artist)|\(album)".lowercased() }
 
-    private static func downloadedSongs() async throws -> [String: Song] {
-        var request = MusicLibraryRequest<Song>()
-        request.includeOnlyDownloadedContent = true
-        request.limit = 10_000
-        let songs = try await request.response().items
-        return Dictionary(songs.map { (songKey($0.title, $0.artistName, $0.albumTitle ?? ""), $0) }, uniquingKeysWith: { a, _ in a })
-    }
-
     @MainActor
     static func refreshDownloads(in library: Library) async {
-        guard MusicAuthorization.currentStatus == .authorized, let songs = try? await downloadedSongs() else { return }
-        library.setAppleDownloads { $0.appleID != nil && songs[songKey($0.title, $0.artist, $0.album)] != nil }
+        guard MusicAuthorization.currentStatus == .authorized else { return }
+        var request = MusicLibraryRequest<Song>()
+        request.includeOnlyDownloadedContent = true
+        request.limit = 50_000
+        guard let songs = try? await request.response().items else { return }
+        let ids = Set(songs.map(\.id.rawValue))
+        let byName = Dictionary(songs.map { (songKey($0.title, $0.artistName, $0.albumTitle ?? ""), $0.id.rawValue) }, uniquingKeysWith: { a, _ in a })
+        library.setAppleDownloads { track in
+            guard track.isOnAppleMusic else { return nil }
+            if let id = track.libraryID, ids.contains(id) { return id }
+            return byName[songKey(track.title, track.artist, track.album)]
+        }
     }
 
     /// Puts songs in a playlist in Apple's Music app, where they can be downloaded. Only that app can download them.
-    static func sendToMusicApp(_ tracks: [MusicCore.Track], name: String) async throws {
-        let songs = try await playable(tracks.filter { !$0.isAppleDownload }).map(\.song)
+    /// Returns the new playlist's id.
+    static func sendToMusicApp(_ tracks: [MusicCore.Track], name: String) async throws -> String {
+        let songs = try await playable(tracks).map(\.song)
         guard !songs.isEmpty else { throw Failure.notFound }
-        _ = try await MusicLibrary.shared.createPlaylist(name: name, description: "Tap download to keep these offline.", items: songs)
+        return try await MusicLibrary.shared.createPlaylist(name: name, description: "Tap download to keep these offline.", items: songs).id.rawValue
     }
 
     // MARK: New music

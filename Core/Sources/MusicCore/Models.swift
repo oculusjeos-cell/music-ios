@@ -20,6 +20,8 @@ public struct Track: Codable, Hashable, Identifiable, Sendable {
     public var localFile: String?
     /// Apple Music catalog id.
     public var appleID: String?
+    /// The song's id in the user's own Apple Music library.
+    public var libraryID: String?
     /// True when Apple's Music app holds a download of this song.
     public var isAppleDownload: Bool
     public var artworkURL: URL?
@@ -31,7 +33,7 @@ public struct Track: Codable, Hashable, Identifiable, Sendable {
 
     public init(id: UUID = UUID(), title: String, artist: String, album: String = "", genre: String? = nil,
                 year: Int? = nil, trackNumber: Int? = nil, duration: TimeInterval = 0, localFile: String? = nil,
-                appleID: String? = nil, isAppleDownload: Bool = false, artworkURL: URL? = nil, quality: AudioQuality? = nil,
+                appleID: String? = nil, libraryID: String? = nil, isAppleDownload: Bool = false, artworkURL: URL? = nil, quality: AudioQuality? = nil,
                 inLibrary: Bool = true, addedAt: Date = Date(), sound: SoundProfile? = nil) {
         self.id = id
         self.title = title
@@ -43,6 +45,7 @@ public struct Track: Codable, Hashable, Identifiable, Sendable {
         self.duration = duration
         self.localFile = localFile
         self.appleID = appleID
+        self.libraryID = libraryID
         self.isAppleDownload = isAppleDownload
         self.artworkURL = artworkURL
         self.quality = quality
@@ -51,6 +54,7 @@ public struct Track: Codable, Hashable, Identifiable, Sendable {
         self.sound = sound
     }
 
+    public var isOnAppleMusic: Bool { appleID != nil || libraryID != nil }
     public var isOffline: Bool { localFile != nil || isAppleDownload }
 }
 
@@ -91,8 +95,11 @@ public struct PlaylistEntry: Codable, Hashable, Identifiable, Sendable {
     public var id: UUID
     public var trackID: UUID?
     public var reference: SongReference
+    /// True for songs added by hand in this app, so a sync keeps them.
+    public var addedHere: Bool?
 
-    public init(id: UUID = UUID(), trackID: UUID? = nil, reference: SongReference) {
+    public init(id: UUID = UUID(), trackID: UUID? = nil, reference: SongReference, addedHere: Bool? = nil) {
+        self.addedHere = addedHere
         self.id = id
         self.trackID = trackID
         self.reference = reference
@@ -102,6 +109,8 @@ public struct PlaylistEntry: Codable, Hashable, Identifiable, Sendable {
 public struct Playlist: Codable, Hashable, Identifiable, Sendable {
     public enum Origin: String, Codable, Sendable {
         case local
+        /// Synced from the user's Apple Music library.
+        case appleMusic
         /// Imported from the data file Spotify gives a user on request.
         case spotifyFile
         /// Imported through Spotify login. Spotify's developer policy bans analyzing this data, so the
@@ -113,10 +122,12 @@ public struct Playlist: Codable, Hashable, Identifiable, Sendable {
     public var name: String
     public var origin: Origin
     public var isLikedSongs: Bool
+    public var appleID: String?
     public var entries: [PlaylistEntry]
 
     public init(id: UUID = UUID(), name: String, origin: Origin = .local, isLikedSongs: Bool = false,
-                entries: [PlaylistEntry] = []) {
+                appleID: String? = nil, entries: [PlaylistEntry] = []) {
+        self.appleID = appleID
         self.id = id
         self.name = name
         self.origin = origin

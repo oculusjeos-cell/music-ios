@@ -10,6 +10,8 @@ final class Library {
         var playlists: [Playlist] = []
         var events: [PlayEvent] = []
         var blocked: Set<UUID> = []
+        /// Optional because the first release saved files without it.
+        var hidden: Set<String>?
     }
 
     private var saved = Saved()
@@ -70,6 +72,7 @@ final class Library {
     }
 
     func remove(_ track: Track) {
+        hide(AppleLibrarySync.songKey(track))
         for url in [url(for: track), track.artworkURL].compactMap({ $0 }) where url.isFileURL { try? FileManager.default.removeItem(at: url) }
         saved.tracks.removeAll { $0.id == track.id }
         byID[track.id] = nil
@@ -81,11 +84,40 @@ final class Library {
         save()
     }
 
-    /// Marks which Apple Music songs are downloaded. Loops once, so it stays fast with big libraries.
-    func setAppleDownloads(_ matches: (Track) -> Bool) {
+    private func hide(_ key: String?) { if let key { saved.hidden = (saved.hidden ?? []).union([key]) } }
+
+    func mergeAppleLibrary(songs: [Track], playlists: [ApplePlaylist]) {
+        var sync = AppleLibrarySync(tracks: saved.tracks, playlists: saved.playlists, hidden: saved.hidden ?? [])
+        sync.merge(songs: songs, playlists: playlists)
+        saved.tracks = sync.tracks
+        saved.playlists = sync.playlists
+        byID = Dictionary(saved.tracks.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
+        rematchMissing()
+    }
+
+    /// Fills in covers, genres and quality that the Apple Music library leaves out.
+    func addDetails(_ details: [UUID: Track]) {
         for index in saved.tracks.indices {
-            let downloaded = matches(saved.tracks[index])
+            guard let detail = details[saved.tracks[index].id] else { continue }
+            saved.tracks[index].artworkURL = saved.tracks[index].artworkURL ?? detail.artworkURL
+            saved.tracks[index].appleID = saved.tracks[index].appleID ?? detail.appleID
+            saved.tracks[index].genre = detail.genre ?? saved.tracks[index].genre
+            saved.tracks[index].year = saved.tracks[index].year ?? detail.year
+            saved.tracks[index].quality = detail.quality ?? saved.tracks[index].quality
+            if saved.tracks[index].duration == 0 { saved.tracks[index].duration = detail.duration }
+            byID[saved.tracks[index].id] = saved.tracks[index]
+        }
+        save()
+    }
+
+    /// Marks which Apple Music songs are downloaded, given the downloaded copies' library ids by song.
+    /// Loops once, so it stays fast with big libraries.
+    func setAppleDownloads(_ libraryID: (Track) -> String?) {
+        for index in saved.tracks.indices {
+            let found = libraryID(saved.tracks[index])
+            let downloaded = found != nil
             guard saved.tracks[index].isAppleDownload != downloaded else { continue }
+            saved.tracks[index].libraryID = saved.tracks[index].libraryID ?? found
             saved.tracks[index].isAppleDownload = downloaded
             byID[saved.tracks[index].id] = saved.tracks[index]
         }
@@ -130,10 +162,12 @@ final class Library {
 
     func toggleLike(_ track: Track) {
         if isLiked(track.id) {
+            hide(AppleLibrarySync.likeKey(track))
             for index in saved.playlists.indices where saved.playlists[index].isLikedSongs {
                 saved.playlists[index].entries.removeAll { $0.trackID == track.id }
             }
         } else if let list = likedList {
+            if let key = AppleLibrarySync.likeKey(track) { saved.hidden?.remove(key) }
             update(track.id) { $0.inLibrary = true }
             append(track, to: list.id)
         }
@@ -152,7 +186,7 @@ final class Library {
     func append(_ track: Track, to playlistID: UUID) {
         updatePlaylist(playlistID) {
             $0.entries.append(PlaylistEntry(trackID: track.id, reference: SongReference(title: track.title, artist: track.artist,
-                                                                                       album: track.album, duration: track.duration)))
+                                                                                       album: track.album, duration: track.duration), addedHere: true))
         }
     }
 
@@ -162,7 +196,12 @@ final class Library {
         save()
     }
 
-    func removePlaylist(_ id: UUID) { saved.playlists.removeAll { $0.id == id }; save() }
+    func removePlaylist(_ id: UUID) {
+        hide(playlist(id)?.appleID.map(AppleLibrarySync.playlistKey))
+        saved.playlists.removeAll { $0.id == id }
+        save()
+    }
+
     func removeSpotifyLoginData() { saved.playlists.removeAll { $0.origin == .spotifyLogin }; save() }
 
     func tracks(in playlist: Playlist) -> [Track] { playlist.entries.compactMap { $0.trackID.flatMap { byID[$0] } } }
