@@ -16,6 +16,8 @@ enum AppleMusic {
     }
 
     static func connect() async throws {
+        // Screen tests have no Apple Music account, and the permission question would block them.
+        guard !ProcessInfo.processInfo.arguments.contains("-uitest") else { throw Failure.notAllowed }
         let status = MusicAuthorization.currentStatus == .notDetermined ? await MusicAuthorization.request() : MusicAuthorization.currentStatus
         guard status == .authorized else { throw Failure.notAllowed }
     }

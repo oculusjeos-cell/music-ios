@@ -185,9 +185,9 @@ public struct Recommender {
             return "Similar to \(seed.title)"
         }
         if let near = enjoyed.last(where: { similarity(track, $0) > 0.45 }) { return "Goes with \(near.title)" }
-        if timeFit > 0.6 { return "You often play this around now" }
+        if timeFit > 0.6 { return "You play this around now" }
         if liked.contains(track.id) { return "From your liked songs" }
-        if tally == 0 { return artistMean > 0.65 ? "New to you, from \(track.artist)" : "You haven't played this yet" }
+        if tally == 0 { return artistMean > 0.65 ? "New, from an artist you like" : "Not played yet" }
         if artistMean > 0.65 { return "You play a lot of \(track.artist)" }
         return unknown > 0.6 ? "Worth another listen" : "A regular of yours"
     }

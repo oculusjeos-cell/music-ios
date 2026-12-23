@@ -83,7 +83,7 @@ workflows:
         # Exits 1 on purpose, because the bridge only shows the log of failed steps.
         script: |
           set -uo pipefail
-          command -v xcodegen >/dev/null || brew install xcodegen >/dev/null
+          command -v xcodegen >/dev/null || brew install xcodegen >/dev/null 2>&1
           xcodegen generate >/dev/null
           swift test --package-path Core > core.log 2>&1; core=$?
           udid=$(xcrun simctl list devices available -j | python3 scripts/pick-simulator.py)

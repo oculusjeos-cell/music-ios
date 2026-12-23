@@ -13,14 +13,27 @@ struct RootView: View {
             Tab("Library", systemImage: "square.stack.fill") { NavigationStack { LibraryView() } }
             Tab(role: .search) { NavigationStack { SearchView() } }
         }
-        .tabViewBottomAccessory { MiniPlayer { showsPlayer = player.current != nil } }
-        .tabBarMinimizeBehavior(.onScrollDown)
+        .modifier(MiniPlayerBar(isShown: player.current != nil) { showsPlayer = player.current != nil })
         .sheet(isPresented: $showsPlayer) { NowPlayingView() }
         .alert("Can't play that", isPresented: Binding { player.errorMessage != nil } set: { if !$0 { player.errorMessage = nil } }) {
             Button("OK") {}
         } message: { Text(player.errorMessage ?? "") }
         .alert("Your library couldn't be read", isPresented: .constant(library.loadError != nil)) {} message: {
             Text("Nothing was deleted. Update the app and open it again.\n\(library.loadError ?? "")")
+        }
+    }
+}
+
+/// Shows the small player only once something plays, where the system allows hiding it.
+private struct MiniPlayerBar: ViewModifier {
+    let isShown: Bool
+    let open: () -> Void
+
+    func body(content: Content) -> some View {
+        if #available(iOS 26.1, *) {
+            content.tabViewBottomAccessory(isEnabled: isShown) { MiniPlayer(open: open) }
+        } else {
+            content.tabViewBottomAccessory { MiniPlayer(open: open) }
         }
     }
 }
