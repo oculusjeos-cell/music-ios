@@ -1,0 +1,22 @@
+# Fallback for when GitHub has no free Macs. No workflow has a trigger: builds start only through the bridge
+# (redline-ios-app codemagic.yml). Keep runs short, the free minutes are shared with other apps.
+workflows:
+  music-compile:
+    name: Compile check
+    instance_type: mac_mini_m2
+    max_build_duration: 12
+    environment:
+      xcode: latest
+    scripts:
+      - name: Generate Xcode project
+        script: |
+          set -euo pipefail
+          command -v xcodegen >/dev/null || brew install xcodegen
+          xcodegen generate
+      - name: Compile app and tests
+        script: |
+          xcodebuild -project Playhead.xcodeproj -scheme Playhead -destination 'generic/platform=iOS Simulator' \
+            -derivedDataPath DerivedData CODE_SIGNING_ALLOWED=NO COMPILER_INDEX_STORE_ENABLE=NO ARCHS=arm64 \
+            -skipMacroValidation build-for-testing -quiet > build.log 2>&1 && status=0 || status=$?
+          grep -E "error: " build.log | sort -u | head -70 || true
+          exit $status
