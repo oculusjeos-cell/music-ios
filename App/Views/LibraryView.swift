@@ -7,7 +7,6 @@ struct LibraryView: View {
 
     @Environment(Library.self) private var library
     @Environment(Player.self) private var player
-    @Environment(Importer.self) private var importer
     @AppStorage("shelf") private var shelf = Shelf.playlists
     @State private var offlineOnly = false
     @State private var filter = ""
@@ -21,11 +20,7 @@ struct LibraryView: View {
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 18) {
                 chips
-                if importer.isRunning {
-                    ProgressView(value: Double(importer.done), total: Double(max(importer.total, 1))) {
-                        Text("Finding songs: \(importer.done) of \(importer.total)").font(.subheadline)
-                    }
-                }
+                ImportStatus()
                 switch shelf {
                 case .playlists: playlists
                 case .artists: groups(library.artists, round: true)

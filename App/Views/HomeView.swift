@@ -13,12 +13,10 @@ struct HomeView: View {
         @Bindable var player = player
         ScrollView {
             VStack(alignment: .leading, spacing: 28) {
-                if importer.isRunning {
-                    ProgressView(value: Double(importer.done), total: Double(max(importer.total, 1))) {
-                        Text("Bringing your songs in: \(importer.done) of \(importer.total)").font(.subheadline)
-                    }
-                }
-                if library.tracks.isEmpty { welcome } else {
+                ImportStatus()
+                if library.tracks.isEmpty {
+                    if library.playlists.allSatisfy(\.entries.isEmpty) { welcome } else { quickGrid }
+                } else {
                     quickGrid
                     mixCard(adventure: $player.adventure)
                     if !library.topGenres.isEmpty { genres }
@@ -42,7 +40,7 @@ struct HomeView: View {
             Text("Log in once and all your playlists and liked songs come with you.").foregroundStyle(.secondary)
             SpotifyButton()
             Button("Other ways to add music") { showsImport = true }.frame(maxWidth: .infinity)
-            if let message = importer.message { Text(message).font(.subheadline).foregroundStyle(.secondary) }
+            if !importer.isUnfinished, let message = importer.message { Text(message).font(.subheadline).foregroundStyle(.secondary) }
         }
         .controlSize(.large).fontWeight(.semibold)
         .padding(.top, 60)

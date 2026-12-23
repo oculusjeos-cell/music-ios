@@ -24,6 +24,8 @@ struct ImportView: View {
                     }
                     Button("Stop", role: .destructive) { importer.stop() }
                 }
+            } else if importer.isUnfinished {
+                ImportStatus().listRowInsets(EdgeInsets()).listRowBackground(Color.clear)
             } else if let text = note ?? importer.message { Section { Text(text) } }
 
             Section {
@@ -83,6 +85,26 @@ struct ImportView: View {
             isCopying = false
             note = failed.isEmpty ? "Added \(urls.count) songs." : "Couldn't add: \(failed.joined(separator: ", "))"
             await library.measureSound()
+        }
+    }
+}
+
+/// How far an import is, or why it stopped and a way to carry on. Carrying on needs no new login.
+struct ImportStatus: View {
+    @Environment(Importer.self) private var importer
+
+    var body: some View {
+        if importer.isRunning {
+            ProgressView(value: Double(importer.done), total: Double(max(importer.total, 1))) {
+                Text("Finding songs: \(importer.done) of \(importer.total)").font(.subheadline)
+            }
+        } else if importer.isUnfinished {
+            VStack(alignment: .leading, spacing: 12) {
+                Text(importer.message ?? "Some imported songs still need to be looked up.").font(.subheadline)
+                Button("Try again") { importer.findSongs() }.buttonStyle(.borderedProminent).accessibilityIdentifier("retryImport")
+            }
+            .padding(16).frame(maxWidth: .infinity, alignment: .leading)
+            .background(.white.opacity(0.1), in: .rect(cornerRadius: 16))
         }
     }
 }

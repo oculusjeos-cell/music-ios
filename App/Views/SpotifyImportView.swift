@@ -21,7 +21,9 @@ struct SpotifyImportView: View {
             }
             .safeAreaInset(edge: .bottom) {
                 if session.stage == .signIn, !showsPage, session.popup == nil {
-                    Text("This is Spotify's own page. Sign in with Apple or your email. Google doesn't allow its button inside apps.")
+                    Text(session.isAskingApple
+                        ? "Asking your iPhone for Face ID. If it doesn't show within 10 seconds, Apple's own page opens. Tap Passwords above the keyboard there to fill it in with Face ID."
+                        : "This is Spotify's own page. Sign in with Apple or your email. Google doesn't allow its button inside apps.")
                         .font(.footnote).foregroundStyle(.secondary).multilineTextAlignment(.center)
                         .padding(12).frame(maxWidth: .infinity).background(.bar)
                 }
@@ -81,8 +83,10 @@ final class SpotifyWebSession: NSObject {
     private(set) var problem: String?
     private(set) var playlists: [ImportedPlaylist]?
 
-    /// The small window that Apple's and Facebook's sign-in open from Spotify's page.
+    /// A window opened by the sign-in page.
     private(set) var popup: WKWebView?
+    /// iOS first tries its own sign-in sheet for "Continue with Apple". Until that answers, the page shows no change at all.
+    private(set) var isAskingApple = false
 
     @ObservationIgnored let webView = WKWebView()
     @ObservationIgnored private var watcher: Task<Void, Never>?
@@ -116,7 +120,7 @@ final class SpotifyWebSession: NSObject {
                 if Task.isCancelled { return }
                 if state?["login"] as? Bool == true { pressedLogin = true }
                 if state?["export"] as? Bool == true { pressedExport = true }
-                if let error = state?["error"] as? String, !error.isEmpty { problem = error; return }
+                if let error = state?["error"] as? String, !error.isEmpty { problem = "Spotify's export stopped. \(error)"; return }
                 if let name = state?["name"] as? String, !name.isEmpty { accountName = name }
                 if state?["ready"] as? Bool == true { stage = .exporting }
                 if let text = state?["progress"] as? String, !text.isEmpty { detail = text }
@@ -154,7 +158,7 @@ final class SpotifyWebSession: NSObject {
 }
 
 extension SpotifyWebSession: WKUIDelegate {
-    // Without this, a web view silently drops every window a page opens, which left "Continue with Apple" doing nothing.
+    // Without this, a web view silently drops every window that a page opens.
     // The new view must use the given configuration, so that it can hand the result back to Spotify's page.
     func webView(_ webView: WKWebView, createWebViewWith configuration: WKWebViewConfiguration, for action: WKNavigationAction,
                  windowFeatures: WKWindowFeatures) -> WKWebView? {
@@ -182,7 +186,8 @@ extension SpotifyWebSession: WKNavigationDelegate, WKDownloadDelegate {
     }
 
     func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction) async -> WKNavigationActionPolicy {
-        action.shouldPerformDownload ? .download : .allow
+        if action.targetFrame?.isMainFrame == true { isAskingApple = action.request.url?.host() == "appleid.apple.com" }
+        return action.shouldPerformDownload ? .download : .allow
     }
 
     func webView(_ webView: WKWebView, decidePolicyFor response: WKNavigationResponse) async -> WKNavigationResponsePolicy {

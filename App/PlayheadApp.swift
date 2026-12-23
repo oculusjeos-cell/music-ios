@@ -15,7 +15,7 @@ struct PlayheadApp: App {
                 .preferredColorScheme(.dark)
                 .task { await model.start() }
                 .onChange(of: phase) { _, phase in
-                    if phase == .active { model.player.catchUp(); Task { await model.importer.syncIfNeeded() } }
+                    if phase == .active, !ProcessInfo.processInfo.arguments.contains("-uitest") { model.player.catchUp(); Task { await model.importer.syncIfNeeded(); model.importer.continueIfNeeded() } }
                     if phase == .background { model.library.saveNow() }
                 }
         }
@@ -34,12 +34,18 @@ final class AppModel {
         library = Library(folder: isUITest ? .temporaryDirectory.appending(path: UUID().uuidString) : .applicationSupportDirectory)
         if isUITest, !ProcessInfo.processInfo.arguments.contains("-empty") { library.loadSample() }
         player = Player(library: library)
+        if isUITest { UserDefaults.standard.set(false, forKey: "unfinishedImport") }
         importer = Importer(library: library)
+        if isUITest, ProcessInfo.processInfo.arguments.contains("-imported") {
+            importer.add([.init(name: "Liked Songs", isLikedSongs: true, songs: [.init(title: "Example", artist: "Someone")])], origin: .spotifyFile)
+            importer.findSongs()
+        }
     }
 
     func start() async {
         guard !ProcessInfo.processInfo.arguments.contains("-uitest") else { return }
         await importer.syncIfNeeded()
+        importer.continueIfNeeded()
         await AppleMusic.refreshDownloads(in: library)
         await library.measureSound()
     }

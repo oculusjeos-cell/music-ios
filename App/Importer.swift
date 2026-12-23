@@ -10,6 +10,11 @@ final class Importer {
     private(set) var total = 0
     private(set) var message: String?
 
+    /// True while imported songs still wait to be looked up. It survives a restart, so the app can carry on by itself.
+    private(set) var isUnfinished: Bool {
+        didSet { UserDefaults.standard.set(isUnfinished, forKey: "unfinishedImport") }
+    }
+
     @ObservationIgnored private let library: Library
     @ObservationIgnored private var task: Task<Void, Never>?
     @ObservationIgnored private var pendingHistory: [ImportedListen] = []
@@ -18,7 +23,12 @@ final class Importer {
     @ObservationIgnored private var lastSync = Date.distantPast
     private(set) var isLinked = UserDefaults.standard.bool(forKey: "appleLibrary")
 
-    init(library: Library) { self.library = library }
+    init(library: Library) {
+        self.library = library
+        // Imports from before this was saved count as unfinished if songs are missing.
+        isUnfinished = UserDefaults.standard.object(forKey: "unfinishedImport") as? Bool
+            ?? library.playlists.contains { $0.origin == .spotifyFile && !$0.missing.isEmpty }
+    }
 
     /// Brings in the user's Apple Music library. After the first time it repeats by itself when the app opens.
     func syncAppleMusic() async {
@@ -35,15 +45,16 @@ final class Importer {
             message = found.songs.isEmpty && found.playlists.isEmpty
                 ? "Your Apple Music library is empty on this phone. Turn on Sync Library in Settings, Apps, Music, then try again."
                 : "Your Apple Music library is here. New songs and playlists show up on their own."
-        } catch { message = error.localizedDescription; return }
+        } catch { message = AppleMusic.explain(error); return }
         await AppleMusic.refreshDownloads(in: library)
         Task { await addDetails() }
     }
 
     func syncIfNeeded() async {
         guard isLinked, Date().timeIntervalSince(lastSync) > 300 else { return }
+        let shown = message
         await syncAppleMusic()
-        message = nil
+        message = shown
     }
 
     private func addDetails() async {
@@ -106,13 +117,24 @@ final class Importer {
     func findSongs() {
         guard !isRunning else { return }
         isRunning = true
+        isUnfinished = true
+        message = nil
         task = Task {
             await run()
             isRunning = false
         }
     }
 
+    /// Picks up an import that stopped before every song was looked up.
+    func continueIfNeeded() { if isUnfinished { findSongs() } }
+
     func stop() { task?.cancel() }
+
+    private func fail(_ error: Error) {
+        message = error is CancellationError
+            ? "Stopped. You can pick this up again any time."
+            : "Your playlists are saved, but their songs couldn't be looked up. " + AppleMusic.explain(error)
+    }
 
     private func run() async {
         library.rematchMissing()
@@ -130,7 +152,7 @@ final class Importer {
             let group = Array(coded[start..<min(start + 25, coded.count)])
             let found: [String: [Track]]
             do { found = try await retrying { try await AppleMusic.find(isrcs: group.compactMap(\.isrc)) } }
-            catch let error as AppleMusic.Failure { message = error.localizedDescription; return }
+            catch where AppleMusic.isRefusal(error) || error is CancellationError { fail(error); return }
             catch { break } // The search below still finds these.
             for reference in group {
                 guard let options = found[reference.isrc ?? ""], let best = SongMatcher(tracks: options).match(reference) ?? options.first else { continue }
@@ -154,12 +176,13 @@ final class Importer {
                     link(reference, to: stored.id)
                 }
             } catch {
-                message = error.localizedDescription
+                fail(error)
                 return
             }
             done += group.count
         }
         addHistory()
+        isUnfinished = false
         message = missed == 0 ? "All songs found." : "\(missed) songs weren't found on Apple Music. They're marked in your playlists."
     }
 

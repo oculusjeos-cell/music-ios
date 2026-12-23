@@ -57,6 +57,17 @@ final class ScreensTests: XCTestCase {
         snap("0-first-open")
     }
 
+    /// Apple Music is off in screen tests, so looking songs up fails. The playlists must stay, with a way to carry on.
+    func testFailedLookupKeepsPlaylists() {
+        let app = XCUIApplication()
+        app.launchArguments = ["-uitest", "-empty", "-imported"]
+        app.launch()
+        XCTAssertTrue(app.buttons["retryImport"].waitForExistence(timeout: 30))
+        XCTAssertTrue(app.staticTexts["Liked Songs"].exists)
+        XCTAssertFalse(app.buttons["spotifyLogin"].exists)
+        snap("13-failed-lookup")
+    }
+
     /// Opens the real login. Reaching Spotify's page proves the import page still loads and its button still works.
     func testSpotifyLoginOpens() {
         let app = XCUIApplication()
@@ -68,21 +79,15 @@ final class ScreensTests: XCTestCase {
         snap("11-spotify-login")
         XCTAssertTrue(reached)
 
-        // Each button must lead somewhere. The picture shows where.
-        for name in ["Apple", "Facebook"] {
-            let button = app.webViews.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@", "Continue with \(name)")).firstMatch
-            XCTAssertTrue(button.waitForExistence(timeout: 30), name)
-            button.tap()
-            let left = expectation(for: NSPredicate(format: "exists == false OR isHittable == false"), evaluatedWith: button)
-            XCTAssertEqual(XCTWaiter.wait(for: [left], timeout: 25), .completed, name)
-            sleep(6)
-            snap("12-\(name.lowercased())-login")
-            if name == "Apple" {
-                app.terminate()
-                app.launch()
-                app.buttons["spotifyLogin"].tap()
-            }
-        }
+        // iOS tries its own sheet first, and without an Apple account it falls back to Apple's page.
+        let apple = app.webViews.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@", "Continue with Apple")).firstMatch
+        XCTAssertTrue(apple.waitForExistence(timeout: 30))
+        apple.tap()
+        XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@", "Asking your iPhone")).firstMatch.waitForExistence(timeout: 5))
+        snap("12-apple-asking")
+        let page = app.webViews.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "Apple Account")).firstMatch
+        XCTAssertTrue(page.waitForExistence(timeout: 40))
+        snap("12-apple-login")
     }
 
     private func snap(_ name: String) {

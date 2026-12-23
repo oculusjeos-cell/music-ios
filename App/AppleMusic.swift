@@ -15,6 +15,31 @@ enum AppleMusic {
         }
     }
 
+    /// Apple turned the app away, so asking for another song would fail too.
+    static func isRefusal(_ error: Error) -> Bool { error is Failure || error is MusicTokenRequestError }
+
+    /// Says in plain words why Apple Music refused, with the codes at the end so a screenshot is enough to find the cause.
+    static func explain(_ error: Error) -> String {
+        if let failure = error as? Failure { return failure.localizedDescription }
+        let reason = switch error {
+        case let token as MusicTokenRequestError:
+            switch token {
+            case .privacyAcknowledgementRequired: "Open Apple's Music app once and accept what it asks, then try again."
+            case .userNotSignedIn: "This phone isn't signed in to Apple Music. Sign in in the Music app, then try again."
+            case .permissionDenied: "Allow Apple Music for beatsnav in Settings, then try again."
+            default: "Apple isn't accepting beatsnav yet. MusicKit may be switched off for it on Apple's developer site."
+            }
+        case is URLError: "There was a connection problem. Check your internet and try again."
+        default: "Apple Music gave an error. Try again in a minute."
+        }
+        var codes: [String] = [], next: NSError? = error as NSError
+        while let current = next, codes.count < 4 {
+            codes.append("\(current.domain) \(current.code)")
+            next = current.userInfo[NSUnderlyingErrorKey] as? NSError
+        }
+        return "\(reason) (\(codes.joined(separator: ", ")))"
+    }
+
     static func connect() async throws {
         // Screen tests have no Apple Music account, and the permission question would block them.
         guard !ProcessInfo.processInfo.arguments.contains("-uitest") else { throw Failure.notAllowed }
