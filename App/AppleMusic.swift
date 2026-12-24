@@ -159,6 +159,12 @@ enum AppleMusic {
         return result
     }
 
+    /// Songs by their numbers in Apple's catalog, a hundred per request.
+    static func tracks(appleIDs: [String]) async throws -> [String: MusicCore.Track] {
+        try await connect()
+        return try await catalogSongs(appleIDs).mapValues { track(from: $0, inLibrary: false) }
+    }
+
     // MARK: Offline
 
     private static func songKey(_ title: String, _ artist: String, _ album: String) -> String { "\(title)|\(artist)|\(album)".lowercased() }
@@ -192,7 +198,7 @@ enum AppleMusic {
     /// Songs by artists close to the ones the user plays, for the recommender to rank.
     static func discover(near tracks: [MusicCore.Track]) async -> [MusicCore.Track] {
         await withTaskGroup(of: [MusicCore.Track].self) { group in
-            for appleID in tracks.compactMap(\.appleID).prefix(6) {
+            for appleID in tracks.compactMap(\.appleID).prefix(10) {
                 group.addTask { (try? await discover(nearSong: appleID)) ?? [] }
             }
             return await group.reduce(into: []) { $0 += $1 }

@@ -17,6 +17,13 @@ public struct ImportedListen: Equatable, Sendable {
     public var date: Date
     public var secondsPlayed: TimeInterval
     public var skipped: Bool?
+
+    public init(song: SongReference, date: Date, secondsPlayed: TimeInterval, skipped: Bool? = nil) {
+        self.song = song
+        self.date = date
+        self.secondsPlayed = secondsPlayed
+        self.skipped = skipped
+    }
 }
 
 /// Reads the JSON files in the "Download your data" package from Spotify's privacy page.
@@ -47,6 +54,25 @@ public enum SpotifyDataFile {
             if !listens.isEmpty || rows.isEmpty { return .history(listens) }
         }
         throw Failure.notASpotifyFile
+    }
+
+    /// Every listen in the package, which arrives as a zip, or in single files taken out of it.
+    public static func listens(in files: [Data], inflate: (Data) throws -> Data) throws -> [ImportedListen] {
+        var listens: [ImportedListen] = [], understood = false
+        for file in files {
+            let parts = file.starts(with: [0x50, 0x4B])
+                ? try Zip.files(in: file, inflate: inflate) { $0.range(of: #"(Streaming_History_Audio|StreamingHistory|endsong)[^/]*\.json$"#, options: .regularExpression) != nil }.map(\.data)
+                : [file]
+            for part in parts {
+                guard let rows = try? JSONDecoder().decode([HistoryRow].self, from: part) else { continue }
+                understood = true
+                listens += rows.compactMap(\.listen)
+            }
+        }
+        guard understood, !listens.isEmpty else { throw Failure.notASpotifyFile }
+        // The yearly and the lifetime package overlap, and so can files picked twice.
+        var seen = Set<String>()
+        return listens.filter { seen.insert("\(Int($0.date.timeIntervalSince1970 / 60))|\($0.song.title)|\(Int($0.secondsPlayed))").inserted }
     }
 
     private struct PlaylistFile: Decodable {
@@ -83,7 +109,16 @@ public enum SpotifyDataFile {
                                   date: date, secondsPlayed: played / 1000, skipped: skipped)
         }
 
-        private static func parseLong(_ text: String) -> Date? { ISO8601DateFormatter().date(from: text) }
+        /// "2024-05-01T18:22:07Z". Read by hand, because a lifetime holds far too many for a date formatter.
+        private static func parseLong(_ text: String) -> Date? {
+            let numbers = text.split { !$0.isNumber }.compactMap { Int($0) }
+            guard numbers.count >= 6, (1...12).contains(numbers[1]), (1...31).contains(numbers[2]) else { return nil }
+            // Days since 1970 in the Gregorian calendar, counting years from March so leap days come last.
+            let year = numbers[1] > 2 ? numbers[0] : numbers[0] - 1, era = year / 400, yearOfEra = year - era * 400
+            let dayOfYear = (153 * (numbers[1] + (numbers[1] > 2 ? -3 : 9)) + 2) / 5 + numbers[2] - 1
+            let days = era * 146_097 + yearOfEra * 365 + yearOfEra / 4 - yearOfEra / 100 + dayOfYear - 719_468
+            return Date(timeIntervalSince1970: Double(days * 86_400 + numbers[3] * 3600 + numbers[4] * 60 + numbers[5]))
+        }
 
         private static func parseShort(_ text: String) -> Date? {
             parseLong(text.replacingOccurrences(of: " ", with: "T") + ":00Z")

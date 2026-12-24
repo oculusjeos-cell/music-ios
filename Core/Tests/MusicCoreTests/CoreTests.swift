@@ -350,3 +350,68 @@ final class LyricsTests: XCTestCase {
         XCTAssertNil(LyricsRecord.best(records, artist: "Nobody", duration: 200))
     }
 }
+
+final class ListeningTests: XCTestCase {
+    private let day = 86_400.0
+
+    private func listens(_ title: String, _ artist: String, _ count: Int, from end: Date, everyDays: Double = 1, seconds: Double = 180) -> [ImportedListen] {
+        (0..<count).map { ImportedListen(song: .init(title: title, artist: artist), date: end.addingTimeInterval(-Double($0) * everyDays * day), secondsPlayed: seconds) }
+    }
+
+    func testReadsBothHistoryFilesOnceAndInTheRightTime() throws {
+        let long = Data(#"[{"ts":"2024-02-29T23:59:58Z","ms_played":200000,"master_metadata_track_name":"A","master_metadata_album_artist_name":"X","master_metadata_album_album_name":"Z","skipped":false},{"ts":"2024-03-01T00:00:00Z","ms_played":1,"master_metadata_track_name":null,"master_metadata_album_artist_name":null}]"#.utf8)
+        let short = Data(#"[{"endTime":"2023-01-01 10:05","artistName":"X","trackName":"B","msPlayed":30000}]"#.utf8)
+        let found = try SpotifyDataFile.listens(in: [long, short, long]) { $0 }
+        XCTAssertEqual(found.count, 2)
+        let format = ISO8601DateFormatter()
+        XCTAssertEqual(found[0].date, format.date(from: "2024-02-29T23:59:58Z"))
+        XCTAssertEqual(found[1].date, format.date(from: "2023-01-01T10:05:00Z"))
+        XCTAssertThrowsError(try SpotifyDataFile.listens(in: [Data("{}".utf8)]) { $0 })
+    }
+
+    func testSumsUpPeriods() {
+        let end = Date(timeIntervalSince1970: 1_800_000_000)
+        let profile = ListeningProfile(listens: listens("Old", "X", 200, from: end.addingTimeInterval(-300 * day)) + listens("New", "Y", 20, from: end)
+            + listens("Skipped", "Y", 5, from: end, seconds: 4))
+        XCTAssertEqual(profile.lifetime.songs.map(\.title), ["Old", "New"])
+        XCTAssertEqual(profile.month.songs.map(\.title), ["New"])
+        XCTAssertEqual(profile.month.plays, 20)
+        XCTAssertEqual(profile.month.seconds, 20 * 180 + 5 * 4)
+        XCTAssertEqual(profile.lifetime.artists.first?.name, "X")
+        // Something played a lot this month means more than an old favorite.
+        XCTAssertEqual(profile.favorites(1).first?.title, "New")
+        let both = profile.adding(ListeningProfile(listens: listens("New", "Y", 3, from: end), now: end))
+        XCTAssertEqual(both.month.songs.first?.plays, 23)
+    }
+
+    func testReadsStatsFm() throws {
+        let data = Data(#"{"items":[{"position":1,"streams":42,"playedMs":7560000,"indicator":"SAME","track":{"id":1,"name":"Song","durationMs":180000,"explicit":false,"artists":[{"id":2,"name":"X"}],"albums":[{"id":3,"name":"LP"}],"externalIds":{"spotify":["a"],"appleMusic":["99"]}}},{"position":2,"streams":null,"track":{"id":5,"name":"Other","artists":[{"name":"Y"}],"externalIds":{}}}]}"#.utf8)
+        let rows = try StatsFm.songs(data, .month)
+        XCTAssertEqual(rows[0].item, .init(title: "Song", artist: "X", album: "LP", plays: 42, seconds: 7560, duration: 180, appleID: "99"))
+        XCTAssertTrue(rows[0].hasCount)
+        XCTAssertFalse(rows[1].hasCount)
+        XCTAssertEqual(try StatsFm.totals(Data(#"{"items":{"count":10,"durationMs":60000}}"#.utf8)).seconds, 60)
+        XCTAssertEqual(StatsFm.username(in: " https://stats.fm/user/some.name?x=1 "), "some.name")
+        XCTAssertEqual(StatsFm.username(in: "@name"), "name")
+        XCTAssertNil(StatsFm.username(in: "two words"))
+    }
+
+    /// Everything is liked, as after an import. Only the plays tell the favorites apart.
+    func testMixLeadsWithWhatIsReallyPlayed() {
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        let tracks = (0..<400).map { Track(title: "Song \($0)", artist: "Artist \($0 % 50)", album: "Album \($0)", genre: $0 % 50 < 10 ? "rap" : "pop", duration: 200) }
+        let loved = Set(0..<10)
+        let history = tracks.enumerated().filter { loved.contains($0.offset % 50) }.flatMap { listens($0.element.title, $0.element.artist, 10, from: now, everyDays: 2) }
+            + tracks.enumerated().filter { !loved.contains($0.offset % 50) }.prefix(50).flatMap { listens($0.element.title, $0.element.artist, 1, from: now) }
+        let liked = Playlist(name: "Liked Songs", isLikedSongs: true, entries: tracks.map { PlaylistEntry(trackID: $0.id, reference: .init(title: $0.title, artist: $0.artist)) })
+        let taste = Taste(profile: ListeningProfile(listens: history), tracks: tracks)
+        var random = SeededRandom(state: 7)
+        let index = Dictionary(uniqueKeysWithValues: tracks.enumerated().map { ($1.id, $0) })
+        func hits(_ taste: Taste?) -> Int {
+            Recommender(tracks: tracks, events: [], playlists: [liked], taste: taste).picks(.init(count: 25, now: now), using: &random)
+                .filter { loved.contains(index[$0.trackID]! % 50) }.count
+        }
+        XCTAssertGreaterThanOrEqual(hits(taste), 23)
+        XCTAssertLessThan(hits(nil), 15)
+    }
+}

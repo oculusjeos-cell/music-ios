@@ -51,7 +51,7 @@ enum CSV {
 }
 
 enum Zip {
-    static func files(in data: Data, inflate: (Data) throws -> Data) throws -> [(name: String, data: Data)] {
+    static func files(in data: Data, inflate: (Data) throws -> Data, where isWanted: (String) -> Bool = { _ in true }) throws -> [(name: String, data: Data)] {
         let bytes = [UInt8](data)
         func number(_ at: Int, _ size: Int) throws -> Int {
             guard at >= 0, at + size <= bytes.count else { throw ExportifyFile.Failure.unreadable }
@@ -69,7 +69,7 @@ enum Zip {
             let body = start + 30 + (try number(start + 26, 2)) + (try number(start + 28, 2))
             guard body + size <= bytes.count else { throw ExportifyFile.Failure.unreadable }
             let packed = Data(bytes[body..<(body + size)])
-            result.append((name, method == 0 ? packed : try inflate(packed)))
+            if isWanted(name) { result.append((name, method == 0 ? packed : try inflate(packed))) }
             at += 46 + nameSize + (try number(at + 30, 2)) + (try number(at + 32, 2))
         }
         return result

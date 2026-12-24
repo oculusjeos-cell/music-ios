@@ -16,6 +16,8 @@ final class Library {
 
     private var saved = Saved()
     private(set) var byID: [UUID: Track] = [:]
+    /// What the user plays most, worked out by `TasteStore`.
+    var taste: Taste?
     /// Set when the library file exists but can't be read, so it is never overwritten.
     private(set) var loadError: String?
 
@@ -265,17 +267,11 @@ final class Library {
 
     func log(_ event: PlayEvent) { saved.events.append(event); save() }
 
-    func addHistory(_ events: [PlayEvent]) {
-        let known = Set(saved.events)
-        saved.events += events.filter { !known.contains($0) }
-        save()
-    }
-
     func block(_ track: Track) { saved.blocked.insert(track.id); save() }
     func resetTaste() { saved.events = []; saved.blocked = []; save() }
 
     var recommender: Recommender {
-        Recommender(tracks: saved.tracks, events: saved.events, playlists: saved.playlists, blocked: saved.blocked)
+        Recommender(tracks: saved.tracks, events: saved.events, playlists: saved.playlists, blocked: saved.blocked, taste: taste)
     }
 
     // MARK: Browsing
@@ -343,6 +339,15 @@ final class Library {
             let name = mainArtist(track)
             score[name, default: 0] += event.skipped ? -1 : 3
             if song[name] == nil { song[name] = track.appleID }
+        }
+        // Years of listening say more than how many songs were saved.
+        if let taste {
+            for (id, love) in taste.artists where love > 0.1 {
+                guard let track = byID[id], let appleID = track.appleID else { continue }
+                let name = mainArtist(track)
+                score[name] = max(score[name] ?? 0, 400 * love)
+                song[name] = song[name] ?? appleID
+            }
         }
         return score.filter { $0.value > 0 }.sorted { ($0.value, $1.key) > ($1.value, $0.key) }
             .compactMap { artist in song[artist.key].map { (artist.key, $0) } }.prefix(limit).map { $0 }

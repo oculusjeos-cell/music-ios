@@ -37,7 +37,7 @@ struct SettingsView: View {
             Section {
                 Button("Reset what it learned", role: .destructive) { confirmsReset = true }
                 if spotify.isConnected { Button("Disconnect Spotify", role: .destructive) { confirmsDisconnect = true } }
-            } footer: { Text("\(library.events.count) plays and skips learned. They stay on this phone.") }
+            } footer: { Text("\(library.events.count) plays and skips learned here. They stay on this phone.\n\nIf you connect stats.fm, beatsnav asks it for your public stats by username.") }
         }
         .onChange(of: sendsLogs) { DiagnosticLog.isOn = sendsLogs }
         .navigationTitle("Settings")

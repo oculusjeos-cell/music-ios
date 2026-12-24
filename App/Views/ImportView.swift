@@ -8,6 +8,7 @@ struct ImportView: View {
     @Environment(Library.self) private var library
     @Environment(Importer.self) private var importer
     @Environment(SpotifyLogin.self) private var spotify
+    @Environment(TasteStore.self) private var taste
     @Environment(\.dismiss) private var dismiss
     @State private var picker = Picker.spotify
     @State private var showsPicker = false
@@ -63,7 +64,7 @@ struct ImportView: View {
             Section {
                 Button("Choose Spotify data files") { picker = .spotify; showsPicker = true }.disabled(importer.isRunning)
             } header: { Text("Spotify data file") } footer: {
-                Text("No login needed. Ask for your data on Spotify's privacy page, unzip what they email you, then choose Playlist1.json and YourLibrary.json. Add the StreamingHistory files too, so your mixes know your taste from day one.")
+                Text("No login needed. Ask for your data on Spotify's privacy page, unzip what they email you, then choose Playlist1.json and YourLibrary.json. For your listening history, open Your stats on Home.")
             }
             }
         }
@@ -73,7 +74,9 @@ struct ImportView: View {
         .fileImporter(isPresented: $showsPicker, allowedContentTypes: picker == .audio ? [.audio] : [.json], allowsMultipleSelection: true) { result in
             note = nil
             guard case .success(let urls) = result else { return }
-            if picker == .audio { copy(urls) } else { importer.addSpotifyFiles(urls) }
+            if picker == .audio { copy(urls); return }
+            let history = importer.addSpotifyFiles(urls)
+            if !history.isEmpty { Task { await taste.addFiles(history) } }
         }
     }
 

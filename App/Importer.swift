@@ -17,7 +17,6 @@ final class Importer {
 
     @ObservationIgnored private let library: Library
     @ObservationIgnored private var task: Task<Void, Never>?
-    @ObservationIgnored private var pendingHistory: [ImportedListen] = []
 
     private(set) var isSyncing = false
     @ObservationIgnored private var lastSync = Date.distantPast
@@ -72,23 +71,25 @@ final class Importer {
         }
     }
 
-    func addSpotifyFiles(_ urls: [URL]) {
-        var lists = 0, unreadable = 0
+    /// Returns the files that hold listening history, which the taste keeps.
+    func addSpotifyFiles(_ urls: [URL]) -> [URL] {
+        var lists = 0, unreadable = 0, history: [URL] = []
         for url in urls {
             let access = url.startAccessingSecurityScopedResource()
             defer { if access { url.stopAccessingSecurityScopedResource() } }
             guard let data = try? Data(contentsOf: url), let content = try? SpotifyDataFile.read(data) else { unreadable += 1; continue }
             switch content {
             case .playlists(let found): add(found, origin: .spotifyFile); lists += found.count
-            case .history(let listens): pendingHistory += listens
+            case .history: history.append(url)
             }
         }
-        if lists == 0, pendingHistory.isEmpty {
-            message = "No playlists found. Pick the files named Playlist1.json and YourLibrary.json."
-            return
+        guard lists > 0 else {
+            if history.isEmpty { message = "No playlists found. Pick the files named Playlist1.json and YourLibrary.json." }
+            return history
         }
         if unreadable > 0 { message = "Skipped \(unreadable) files that hold no music." }
         findSongs()
+        return history
     }
 
     func add(_ imported: [ImportedPlaylist], origin: Playlist.Origin) {
@@ -185,7 +186,6 @@ final class Importer {
             }
             done += group.count
         }
-        addHistory()
         isUnfinished = false
         DiagnosticLog.note("looked up \(total) songs, \(missed) not found")
         message = missed == 0 ? "All songs found." : "\(missed) songs weren't found on Apple Music. They're marked in your playlists."
@@ -221,16 +221,5 @@ final class Importer {
                 }
             }
         }
-    }
-
-    /// Old listens from the user's own data file give the recommender a head start.
-    private func addHistory() {
-        let matcher = SongMatcher(tracks: library.tracks)
-        library.addHistory(pendingHistory.compactMap { listen in
-            guard let track = matcher.match(listen.song), track.duration > 0 else { return nil }
-            let heard = listen.secondsPlayed / track.duration
-            return PlayEvent(trackID: track.id, date: listen.date, heard: heard, skipped: listen.skipped ?? (heard < 0.5))
-        })
-        pendingHistory = []
     }
 }

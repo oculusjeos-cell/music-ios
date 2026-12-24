@@ -6,6 +6,8 @@ struct HomeView: View {
     @Environment(Player.self) private var player
     @Environment(Importer.self) private var importer
     @Environment(NewReleases.self) private var releases
+    @Environment(TasteStore.self) private var taste
+    @State private var showsSources = false
     @State private var picks: [Recommender.Pick] = []
     @State private var fresh: [Recommender.Pick] = []
     @State private var showsImport = false
@@ -20,6 +22,7 @@ struct HomeView: View {
                 } else {
                     quickGrid
                     mixCard(adventure: $player.adventure)
+                    stats
                     if !library.topGenres.isEmpty { genres }
                     if !releases.releases.isEmpty { newReleases }
                     shelf("Made for right now", picks)
@@ -32,6 +35,8 @@ struct HomeView: View {
         .navigationTitle("Home")
         .toolbar { NavigationLink { SettingsView() } label: { Label("Settings", systemImage: "gearshape") } }
         .sheet(isPresented: $showsImport) { NavigationStack { ImportView() } }
+        .sheet(isPresented: $showsSources) { NavigationStack { TasteSourcesView() } }
+        .task(id: taste.profile.lifetime.plays + taste.profile.month.songs.count) { refresh() }
         .task(id: library.tracks.count) { refresh(); await findNew() }
         .refreshable { refresh(); await releases.refresh(from: library, now: true); await findNew() }
     }
@@ -116,6 +121,33 @@ struct HomeView: View {
         }
     }
 
+    /// A glance at the user's listening, or the way to bring it in.
+    @ViewBuilder private var stats: some View {
+        let month = taste.profile.month
+        if taste.profile.isEmpty {
+            Button { showsSources = true } label: { statsCard("Make it know your taste", "Bring your listening history from stats.fm or Spotify") }
+                .buttonStyle(.plain).accessibilityIdentifier("connectTaste")
+        } else {
+            NavigationLink { StatsView() } label: {
+                statsCard("Your stats", month.artists.isEmpty ? "Your top songs and artists" : "Lately: " + month.artists.prefix(3).map(\.name).joined(separator: ", "))
+            }
+            .buttonStyle(.plain).accessibilityIdentifier("stats")
+        }
+    }
+
+    private func statsCard(_ title: String, _ text: String) -> some View {
+        HStack(spacing: 14) {
+            Image(systemName: "chart.bar.fill").font(.title3).foregroundStyle(Color.accentColor)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title).font(.headline)
+                Text(text).font(.subheadline).foregroundStyle(.secondary).lineLimit(2).multilineTextAlignment(.leading)
+            }
+            Spacer(minLength: 0)
+            Image(systemName: "chevron.right").font(.footnote.weight(.semibold)).foregroundStyle(.secondary)
+        }
+        .padding(16).background(.white.opacity(0.1), in: .rect(cornerRadius: 16)).contentShape(.rect)
+    }
+
     private var newReleases: some View {
         VStack(alignment: .leading, spacing: 12) {
             Text("New from your artists").font(.title2.bold())
@@ -159,14 +191,16 @@ struct HomeView: View {
     }
 
     private func refresh() {
-        let new = Set(library.allTracks.filter { !$0.inLibrary }.map(\.id))
+        // Favorites the user never saved are no strangers, so they may show up here but not under "New to you".
+        let played = Set((library.taste?.songs ?? [:]).keys)
+        let new = Set(library.allTracks.filter { !$0.inLibrary }.map(\.id)).subtracting(played)
         picks = library.recommender.picks(.init(count: 8, adventure: player.adventure, exclude: new))
-        fresh = library.recommender.picks(.init(count: 8, adventure: 1, exclude: Set(library.tracks.map(\.id))))
+        fresh = library.recommender.picks(.init(count: 8, adventure: 1, exclude: Set(library.tracks.map(\.id)).union(played)))
     }
 
     private func findNew() async {
         guard !ProcessInfo.processInfo.arguments.contains("-uitest"), !library.tracks.isEmpty else { return }
-        let base = library.recommender.picks(.init(count: 6, adventure: 0)).compactMap { library.byID[$0.trackID] }
+        let base = library.recommender.picks(.init(count: 10, adventure: 0.2)).compactMap { library.byID[$0.trackID] }
         let matcher = SongMatcher(tracks: library.tracks)
         for track in await AppleMusic.discover(near: base) where matcher.match(SongReference(title: track.title, artist: track.artist)) == nil {
             library.add(track)

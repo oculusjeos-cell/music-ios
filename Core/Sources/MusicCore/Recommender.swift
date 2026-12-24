@@ -51,10 +51,12 @@ public struct Recommender {
     private let blocked: Set<UUID>
     private let events: [PlayEvent]
     private let neighbors: [UUID: Set<UUID>]
+    private let known: Taste?
 
     /// Playlists that came through Spotify login are ignored, as Spotify's developer policy requires.
-    public init(tracks: [Track], events: [PlayEvent], playlists: [Playlist], blocked: Set<UUID> = []) {
+    public init(tracks: [Track], events: [PlayEvent], playlists: [Playlist], blocked: Set<UUID> = [], taste: Taste? = nil) {
         self.tracks = tracks
+        known = taste
         self.blocked = blocked
         byID = Dictionary(tracks.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         self.events = events.sorted { $0.date < $1.date }
@@ -94,8 +96,12 @@ public struct Recommender {
             let genreMean = track.genre.flatMap { genreTally[key($0)] }?.mean(prior: Self.neutral, strength: 6) ?? Self.neutral
             let artistMean = artistTally[key(track.artist)]?.mean(prior: genreMean, strength: 4) ?? genreMean
             let tally = trackTally[track.id] ?? Tally()
-            var taste = tally.mean(prior: artistMean, strength: 2)
-            if liked.contains(track.id) { taste += 0.15 }
+            // What years of listening say. A song's own plays count most, then its artist, then its genre.
+            let songLove = known?.songs[track.id] ?? 0, artistLove = known?.artists[track.id] ?? 0
+            let love = max(songLove, 0.7 * artistLove, 0.3 * (track.genre.flatMap { known?.genres[key($0)] } ?? 0))
+            var taste = tally.mean(prior: known == nil ? artistMean : 0.5 * artistMean + 0.5 * (0.3 + 0.7 * love), strength: 2)
+            if known != nil { taste += (0.6 - 0.3 * request.adventure) * love }
+            if liked.contains(track.id) { taste += known == nil ? 0.15 : 0.08 }
 
             let seedFit = seeds.map { similarity(track, $0) }.max() ?? 0
             let sessionFit = average(enjoyed.map { similarity(track, $0) })
@@ -109,15 +115,17 @@ public struct Recommender {
             if let last = lastPlayed[track.id] {
                 fatigue = exp(-request.now.timeIntervalSince(last) / (18 * 3600))
             }
-            let unknown = 1 / (1 + tally.total).squareRoot()
+            let unknown = 1 / (1 + tally.total + 8 * songLove).squareRoot()
             let explore = (request.adventure * 0.7 - 0.12) * unknown
 
             var score = taste + 0.35 * sessionFit - 0.4 * dislike + 0.15 * timeFit - 0.8 * fatigue + explore
             score += seeds.isEmpty ? 0 : 1.2 * seedFit
-            score += Double.random(in: 0...(0.05 + 0.1 * request.adventure), using: &random)
+            // Clear favorites would otherwise open each mix in the same order.
+            score += Double.random(in: 0...((known == nil ? 0.05 : 0.2) + 0.1 * request.adventure), using: &random)
 
             pool.append((track, score, reason(track, tally: tally.total, artistMean: artistMean, seeds: seeds,
-                                              seedFit: seedFit, enjoyed: enjoyed, timeFit: timeFit, unknown: unknown)))
+                                              seedFit: seedFit, enjoyed: enjoyed, timeFit: timeFit, unknown: unknown,
+                                              songLove: songLove, artistLove: artistLove)))
         }
         pool.sort { $0.score > $1.score }
         // Ordering looks at a shortlist, so weak songs never win on variety alone.
@@ -180,12 +188,14 @@ public struct Recommender {
     }
 
     private func reason(_ track: Track, tally: Double, artistMean: Double, seeds: [Track], seedFit: Double,
-                        enjoyed: [Track], timeFit: Double, unknown: Double) -> String {
+                        enjoyed: [Track], timeFit: Double, unknown: Double, songLove: Double, artistLove: Double) -> String {
         if let seed = seeds.max(by: { similarity(track, $0) < similarity(track, $1) }), seedFit > 0.3 {
             return "Similar to \(seed.title)"
         }
         if let near = enjoyed.last(where: { similarity(track, $0) > 0.45 }) { return "Goes with \(near.title)" }
         if timeFit > 0.6 { return "You play this around now" }
+        if songLove > 0.5 { return "One of your most played" }
+        if artistLove > 0.4 { return songLove > 0 ? "You play a lot of \(track.artist)" : "By an artist you play a lot" }
         if liked.contains(track.id) { return "From your liked songs" }
         if tally == 0 { return artistMean > 0.65 ? "New, from an artist you like" : "Not played yet" }
         if artistMean > 0.65 { return "You play a lot of \(track.artist)" }
