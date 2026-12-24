@@ -20,7 +20,7 @@ final class ScreensTests: XCTestCase {
         XCTAssertTrue(app.textFields["statsName"].waitForExistence(timeout: 10))
         snap("1-history")
         app.buttons["Done"].tap()
-        app.navigationBars.buttons["Home"].firstMatch.tap()
+        app.navigationBars.buttons.firstMatch.tap()
         labeled("Overpass", in: app).tap()
         XCTAssertTrue(labeled("Second Wind", in: app).waitForExistence(timeout: 10))
         snap("1-release")
