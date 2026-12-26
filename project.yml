@@ -20,13 +20,14 @@ targets:
     platform: iOS
     sources:
       - path: App
-        excludes: [Info.plist]
+        excludes: [Info.plist, Playhead.entitlements]
     dependencies:
       - package: MusicCore
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.playhead.music
         INFOPLIST_FILE: App/Info.plist
+        CODE_SIGN_ENTITLEMENTS: App/Playhead.entitlements
         GENERATE_INFOPLIST_FILE: NO
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor

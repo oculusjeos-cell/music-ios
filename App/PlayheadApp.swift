@@ -14,14 +14,21 @@ struct PlayheadApp: App {
                 .environment(model.spotify)
                 .environment(model.releases)
                 .environment(model.taste)
+                .environment(\.openDriveMode, { model.share.openDriveMode() })
                 .preferredColorScheme(.dark)
                 .task { await model.start() }
                 .onChange(of: phase) { _, phase in
+                    if phase == .active { model.share.collect() }
                     if phase == .active, !ProcessInfo.processInfo.arguments.contains("-uitest") { model.player.catchUp(); Task { await model.importer.syncIfNeeded(); model.importer.continueIfNeeded(); await model.taste.refreshIfNeeded(); await model.releases.refresh(from: model.library) } }
-                    if phase == .background { model.library.saveNow() }
+                    if phase == .background { model.library.saveNow(); model.share.shareSession(); model.share.shareLibrary() }
                 }
         }
     }
+}
+
+extension EnvironmentValues {
+    /// Opens Redline's Drive mode with the music.
+    @Entry var openDriveMode: @MainActor () -> Void = {}
 }
 
 @MainActor
@@ -32,6 +39,7 @@ final class AppModel {
     let spotify = SpotifyLogin()
     let releases = NewReleases()
     let taste: TasteStore
+    let share: DriveShare
 
     init() {
         let isUITest = ProcessInfo.processInfo.arguments.contains("-uitest")
@@ -39,6 +47,7 @@ final class AppModel {
         if isUITest, !ProcessInfo.processInfo.arguments.contains("-empty") { library.loadSample() }
         player = Player(library: library)
         taste = TasteStore(library: library)
+        share = DriveShare(library: library, player: player)
         if isUITest { UserDefaults.standard.set(false, forKey: "unfinishedImport") }
         importer = Importer(library: library)
         if isUITest, ProcessInfo.processInfo.arguments.contains("-imported") {
@@ -49,6 +58,7 @@ final class AppModel {
 
     func start() async {
         await taste.refreshTaste()
+        share.shareLibrary()
         guard !ProcessInfo.processInfo.arguments.contains("-uitest") else { return }
         DiagnosticLog.note("opened, \(library.tracks.count) songs, \(library.playlists.count) lists, \(library.playlists.map(\.missing.count).reduce(0, +)) missing")
         await importer.syncIfNeeded()

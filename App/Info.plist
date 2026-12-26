@@ -12,6 +12,7 @@
 	<key>CFBundleShortVersionString</key><string>$(MARKETING_VERSION)</string>
 	<key>CFBundleVersion</key><string>$(CURRENT_PROJECT_VERSION)</string>
 	<key>ITSAppUsesNonExemptEncryption</key><false/>
+	<key>CFBundleURLTypes</key><array><dict><key>CFBundleURLName</key><string>com.playhead.music</string><key>CFBundleURLSchemes</key><array><string>beatsnav</string></array></dict></array>
 	<key>LSRequiresIPhoneOS</key><true/>
 	<key>NSAppleMusicUsageDescription</key><string>Plays songs from your Apple Music subscription and matches your imported playlists.</string>
 	<key>SpotifyClientID</key><string>$(SPOTIFY_CLIENT_ID)</string>

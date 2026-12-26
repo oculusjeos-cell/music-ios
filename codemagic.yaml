@@ -34,6 +34,8 @@ workflows:
         APP_SCHEME: Playhead
         APP_BUNDLE_ID: com.playhead.music
         BUILD_PREFIX: '1'
+        # Its first keychain group is the app's own. The second is shared with Redline.
+        APP_ENTITLEMENTS: App/Playhead.entitlements
     scripts:
       - name: Generate Xcode project
         script: |

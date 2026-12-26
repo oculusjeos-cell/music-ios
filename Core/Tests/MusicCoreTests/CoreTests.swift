@@ -414,4 +414,37 @@ final class ListeningTests: XCTestCase {
         XCTAssertGreaterThanOrEqual(hits(taste), 23)
         XCTAssertLessThan(hits(nil), 15)
     }
+
+    func testShelfKeepsEachSongOnce() throws {
+        let songs = ["a", "b", "c"].map { MusicShare.Song(id: UUID(), title: $0, artist: "X", duration: 100, appleID: $0, artwork: nil) }
+        var shelf = MusicShare.Shelf(liked: [songs[0].id])
+        shelf.add(id: "1", name: "One", kind: .playlist, songs: [songs[0], songs[1]])
+        shelf.add(id: "2", name: "Two", kind: .playlist, songs: [songs[1], songs[2]])
+        shelf.add(id: "3", name: "Empty", kind: .playlist, songs: [])
+        XCTAssertEqual(shelf.songs.count, 3)
+        XCTAssertEqual(shelf.lists.count, 2)
+        let back = try JSONDecoder().decode(MusicShare.Shelf.self, from: JSONEncoder().encode(shelf))
+        XCTAssertEqual(back, shelf)
+        XCTAssertEqual(back.songs(in: back.lists[1]).map(\.title), ["b", "c"])
+    }
+
+    func testSessionKeepsUpWithMusicThatWentOn() {
+        let start = Date(timeIntervalSince1970: 1_000)
+        let songs = ["a", "b"].map { MusicShare.Song(id: UUID(), title: $0, artist: "X", duration: 100, appleID: $0, artwork: nil) }
+        var session = MusicShare.Session(side: .redline, savedAt: start, isPlaying: true, position: 50, songs: songs)
+        XCTAssertEqual(session.place(at: start.addingTimeInterval(60))?.index, 1)
+        XCTAssertEqual(session.place(at: start.addingTimeInterval(60))?.position, 10)
+        XCTAssertNil(session.place(at: start.addingTimeInterval(900)))
+        session.isPlaying = false
+        XCTAssertEqual(session.place(at: start.addingTimeInterval(900))?.position, 50)
+    }
+
+    func testMarkingShuffledKeepsTheOrder() {
+        let ids = (0..<5).map { _ in UUID() }
+        var queue = PlayQueue()
+        queue.play(ids)
+        queue.markShuffled()
+        XCTAssertTrue(queue.isShuffled)
+        XCTAssertEqual(queue.upNext, Array(ids.dropFirst()))
+    }
 }

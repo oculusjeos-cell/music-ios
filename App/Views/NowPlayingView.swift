@@ -5,6 +5,7 @@ import SwiftUI
 struct NowPlayingView: View {
     @Environment(Library.self) private var library
     @Environment(Player.self) private var player
+    @Environment(\.openDriveMode) private var openDriveMode
     @State private var panel = Panel.cover
     @State private var swipe: CGFloat = 0
     private enum Panel { case cover, lyrics, queue }
@@ -59,6 +60,8 @@ struct NowPlayingView: View {
             controls
             HStack {
                 RoutePicker().frame(width: 44, height: 44)
+                Button(action: openDriveMode) { Image(systemName: "steeringwheel").font(.title3).frame(width: 44, height: 44) }
+                    .accessibilityLabel("Drive mode")
                 Spacer()
                 if let quality = player.liveQuality {
                     Label(quality, systemImage: "waveform").font(.caption.weight(.semibold)).foregroundStyle(.white.opacity(0.8))

@@ -47,6 +47,9 @@ public struct PlayQueue: Equatable, Sendable {
         }
     }
 
+    /// Notes that the order is a shuffled one already, without changing it.
+    public mutating func markShuffled() { isShuffled = true }
+
     /// `ended` is true when the song finished by itself, which is the only time repeat-one applies.
     @discardableResult
     public mutating func advance(ended: Bool = false) -> UUID? {

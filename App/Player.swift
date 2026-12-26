@@ -33,6 +33,12 @@ final class Player: NSObject {
 
     var current: MusicCore.Track? { queue.current.flatMap { library.byID[$0] } }
 
+    /// Told when the song changes or the music starts or stops.
+    @ObservationIgnored var onChange: (() -> Void)?
+    @ObservationIgnored private var told: (track: UUID?, playing: Bool) = (nil, false)
+    /// Where the song taken over from Redline goes on.
+    @ObservationIgnored private var resumeAt: TimeInterval?
+
     @ObservationIgnored private let library: Library
     @ObservationIgnored private let apple = ApplicationMusicPlayer.shared
     @ObservationIgnored private var filePlayer: AVAudioPlayer?
@@ -68,6 +74,7 @@ final class Player: NSObject {
         logListen(skipped: true)
         if let shuffle { queue.setShuffle(shuffle) }
         self.reasons = reasons
+        resumeAt = nil
         queue.play(tracks.map(\.id), startingAt: index)
         load()
     }
@@ -88,6 +95,7 @@ final class Player: NSObject {
     }
 
     func next() {
+        resumeAt = nil
         logListen(skipped: true)
         topUp()
         let held = neighbor(1)
@@ -97,6 +105,7 @@ final class Player: NSObject {
 
     func previous() {
         if time > 4 || queue.history.isEmpty { seek(to: 0); return }
+        resumeAt = nil
         logListen(skipped: true)
         let held = neighbor(-1)
         queue.goBack()
@@ -134,6 +143,7 @@ final class Player: NSObject {
 
     func seek(to seconds: TimeInterval) {
         time = seconds
+        if resumeAt != nil { resumeAt = seconds; return }
         if let filePlayer { filePlayer.currentTime = seconds; updateNowPlaying() } else { apple.playbackTime = seconds }
     }
 
@@ -150,6 +160,7 @@ final class Player: NSObject {
     /// Plays a song from the up next list right away.
     func skip(to offset: Int) {
         guard queue.upNext.indices.contains(offset) else { return }
+        resumeAt = nil
         logListen(skipped: true)
         for _ in 0...offset { queue.advance() }
         load()
@@ -170,9 +181,39 @@ final class Player: NSObject {
         play(picks.compactMap { library.byID[$0.trackID] }, reasons: Dictionary(picks.map { ($0.trackID, $0.reason) }, uniquingKeysWith: { a, _ in a }), shuffle: false)
     }
 
+    /// Takes over what Redline was playing, ready to go on from the same second.
+    func adopt(_ tracks: [MusicCore.Track], at position: TimeInterval) {
+        guard !isPlaying, !isLoading, let first = tracks.first else { return }
+        logListen(skipped: false)
+        loadTask?.cancel()
+        fillTask?.cancel()
+        skipTask?.cancel()
+        filePlayer?.stop()
+        filePlayer = nil
+        appleBatch = []
+        expected = nil
+        startedAt = .distantPast
+        // The order is Redline's, so nothing is shuffled again. The button keeps showing how it was left.
+        let shuffled = queue.isShuffled
+        queue.setShuffle(false)
+        queue.play(tracks.map(\.id))
+        if shuffled { queue.markShuffled() }
+        resumeAt = position
+        time = position
+        // What Redline wrote stands until something plays here.
+        told = (first.id, false)
+    }
+
+    private func tellIfChanged() {
+        guard !isLoading, told.track != queue.current || told.playing != isPlaying else { return }
+        told = (queue.current, isPlaying)
+        onChange?()
+    }
+
     // MARK: Moving through the queue
 
     private func step(ended: Bool = false) {
+        resumeAt = nil
         topUp()
         queue.advance(ended: ended)
         load()
@@ -205,13 +246,15 @@ final class Player: NSObject {
         appleBatch = []
         appleHasPlayed = false
         ticker?.invalidate()
-        time = 0
+        time = resumeAt ?? 0
         startedAt = Date()
         liveQuality = nil
         guard let track = current else { apple.stop(); isPlaying = false; isLoading = false; updateNowPlaying(); return }
         if let url = library.url(for: track) {
             apple.stop()
             playFile(track, url)
+            if let resumeAt { filePlayer?.currentTime = resumeAt }
+            resumeAt = nil
         } else {
             isLoading = true
             loadTask = Task { await playApple() }
@@ -222,6 +265,7 @@ final class Player: NSObject {
     }
 
     private func tick() {
+        defer { tellIfChanged() }
         if let filePlayer { time = filePlayer.currentTime } else if !appleBatch.isEmpty { syncWithApple() }
     }
 
@@ -275,6 +319,8 @@ final class Player: NSObject {
             apple.state.shuffleMode = .off
             try await apple.play()
             guard !Task.isCancelled else { return }
+            if let start = resumeAt, start > 2 { apple.playbackTime = start }
+            resumeAt = nil
             isLoading = false
             expected = (wanted.id, Date(timeIntervalSinceNow: 4))
             syncWithApple()

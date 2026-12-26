@@ -118,7 +118,8 @@ if [ $status -ne 0 ]; then
   done
   if [ -n "${APP_ENTITLEMENTS:-}" ]; then
     sed -e "s/\$(${BUNDLE_ID_SETTING:-PRODUCT_BUNDLE_IDENTIFIER})/${APP_BUNDLE_ID}/g" \
-        -e "s/\$(PRODUCT_BUNDLE_IDENTIFIER)/${APP_BUNDLE_ID}/g" "$APP_ENTITLEMENTS" > "$work/app.entitlements"
+        -e "s/\$(PRODUCT_BUNDLE_IDENTIFIER)/${APP_BUNDLE_ID}/g" \
+        -e "s/\$(AppIdentifierPrefix)/${team}./g" "$APP_ENTITLEMENTS" > "$work/app.entitlements"
     codesign --force --sign - --timestamp=none --generate-entitlement-der --entitlements "$work/app.entitlements" "$app"
   else
     codesign --force --sign - --timestamp=none "$app"
@@ -127,7 +128,7 @@ fi
 app=$(ls -d "$archive"/Products/Applications/*.app | head -1)
 # Fail if the archived app lost the capabilities its entitlements file asks for (an export would drop them silently).
 if [ -n "${APP_ENTITLEMENTS:-}" ]; then
-  for want in applesignin ubiquity; do
+  for want in applesignin ubiquity com.playhead.shared; do
     if grep -q "$want" "$APP_ENTITLEMENTS" && ! codesign -d --entitlements - --xml "$app" 2>/dev/null | plutil -p - | grep -q "$want"; then
       echo "error: the archived app lost its $want entitlement"; exit 1
     fi
