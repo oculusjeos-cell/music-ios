@@ -40,6 +40,7 @@ private struct MiniPlayerBar: ViewModifier {
 
 struct MiniPlayer: View {
     @Environment(Player.self) private var player
+    @Environment(AudioOutput.self) private var output
     let open: () -> Void
 
     var body: some View {
@@ -49,7 +50,15 @@ struct MiniPlayer: View {
                     ArtView(track: player.current, size: 32, radius: 6)
                     VStack(alignment: .leading, spacing: 0) {
                         Text(player.current?.title ?? "Nothing playing").font(.subheadline.weight(.semibold)).lineLimit(1)
-                        if let artist = player.current?.artist { Text(artist).font(.caption).foregroundStyle(.secondary).lineLimit(1) }
+                        if let artist = player.current?.artist {
+                            HStack(spacing: 4) {
+                                if !output.device.isThisPhone {
+                                    Image(systemName: output.device.icon).foregroundStyle(Color.accentColor).accessibilityLabel("Playing on \(output.device.name)")
+                                }
+                                Text(artist).foregroundStyle(.secondary).lineLimit(1)
+                            }
+                            .font(.caption)
+                        }
                     }
                     Spacer(minLength: 0)
                 }

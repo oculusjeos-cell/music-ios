@@ -14,11 +14,12 @@ struct PlayheadApp: App {
                 .environment(model.spotify)
                 .environment(model.releases)
                 .environment(model.taste)
+                .environment(model.output)
                 .environment(\.openDriveMode, { model.share.openDriveMode() })
                 .preferredColorScheme(.dark)
                 .task { await model.start() }
                 .onChange(of: phase) { _, phase in
-                    if phase == .active { model.share.collect() }
+                    if phase == .active { model.share.collect(); model.output.refresh() }
                     if phase == .active, !ProcessInfo.processInfo.arguments.contains("-uitest") { model.player.catchUp(); Task { await model.importer.syncIfNeeded(); model.importer.continueIfNeeded(); await model.taste.refreshIfNeeded(); await model.releases.refresh(from: model.library) } }
                     if phase == .background { model.library.saveNow(); model.share.shareSession(); model.share.shareLibrary() }
                 }
@@ -39,6 +40,7 @@ final class AppModel {
     let spotify = SpotifyLogin()
     let releases = NewReleases()
     let taste: TasteStore
+    let output = AudioOutput()
     let share: DriveShare
 
     init() {

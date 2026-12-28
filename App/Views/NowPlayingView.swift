@@ -59,14 +59,10 @@ struct NowPlayingView: View {
             }
             controls
             HStack {
-                RoutePicker().frame(width: 44, height: 44)
+                OutputButton()
+                Spacer(minLength: 8)
                 Button(action: openDriveMode) { Image(systemName: "steeringwheel").font(.title3).frame(width: 44, height: 44) }
                     .accessibilityLabel("Drive mode")
-                Spacer()
-                if let quality = player.liveQuality {
-                    Label(quality, systemImage: "waveform").font(.caption.weight(.semibold)).foregroundStyle(.white.opacity(0.8))
-                }
-                Spacer()
                 panelButton("Lyrics", "quote.bubble", .lyrics)
                 panelButton("Queue", "list.bullet", .queue)
             }
@@ -165,10 +161,35 @@ private struct QueueView: View {
     }
 }
 
+/// What the music is playing on and how good it sounds there. A tap opens the system's list of devices to switch to.
+private struct OutputButton: View {
+    @Environment(AudioOutput.self) private var output
+    @Environment(Player.self) private var player
+
+    var body: some View {
+        HStack(spacing: 10) {
+            Image(systemName: output.device.icon).font(.title3).frame(minWidth: 26)
+                .contentTransition(.symbolEffect(.replace))
+            VStack(alignment: .leading, spacing: 1) {
+                Text(output.device.name).font(.subheadline.weight(.semibold)).lineLimit(1).accessibilityIdentifier("outputDevice")
+                if let quality = player.liveQuality { Text(quality).font(.caption).foregroundStyle(.white.opacity(0.7)).lineLimit(1) }
+            }
+        }
+        .foregroundStyle(output.device.isThisPhone ? .white : Color.accentColor)
+        .frame(minHeight: 44)
+        .contentShape(.rect)
+        .overlay { RoutePicker() }
+        .animation(.default, value: output.device)
+    }
+}
+
+/// The system's own button for choosing a device. It is see-through and lies over ours, because only it can open the list.
 private struct RoutePicker: UIViewRepresentable {
     func makeUIView(context: Context) -> AVRoutePickerView {
         let view = AVRoutePickerView()
-        view.tintColor = .white
+        view.tintColor = .clear
+        view.activeTintColor = .clear
+        view.accessibilityLabel = "Choose where the music plays"
         return view
     }
     func updateUIView(_ view: AVRoutePickerView, context: Context) {}

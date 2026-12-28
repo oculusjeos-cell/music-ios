@@ -390,6 +390,9 @@ final class Player: NSObject {
             apple.queue.entries.replaceSubrange(start..<apple.queue.entries.endIndex, with: added.map(\.entry))
             let stay = Set(apple.queue.entries.map(\.id))
             appleBatch = appleBatch.filter { stay.contains($0.entry) } + added.map { ($0.entry.id, $0.track) }
+            // A car reads the names of coming songs from here.
+            let unnamed = apple.queue.entries.count { $0.title.isEmpty }
+            DiagnosticLog.note("queue changed, \(apple.queue.entries.count) songs, \(unnamed) without a name")
         }
     }
 

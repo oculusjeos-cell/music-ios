@@ -447,4 +447,19 @@ final class ListeningTests: XCTestCase {
         XCTAssertTrue(queue.isShuffled)
         XCTAssertEqual(queue.upNext, Array(ids.dropFirst()))
     }
+
+    func testOutputDeviceNamesAndIcons() {
+        func icon(_ connection: OutputDevice.Connection, _ name: String) -> String { OutputDevice(connection, reported: name).icon }
+        XCTAssertEqual(OutputDevice(.builtIn, reported: "Speaker").name, "iPhone")
+        XCTAssertTrue(OutputDevice(.builtIn, reported: "Speaker").isThisPhone)
+        XCTAssertEqual(icon(.bluetooth, "Sam's AirPods Pro"), "airpods.pro")
+        XCTAssertEqual(icon(.bluetooth, "AirPods Max"), "airpods.max")
+        XCTAssertEqual(icon(.bluetooth, "BMW 12345"), "car.fill")
+        XCTAssertEqual(icon(.usb, "BMW"), "car.fill")
+        XCTAssertEqual(icon(.car, "CarPlay"), "car.fill")
+        XCTAssertEqual(icon(.bluetooth, "Carl's Speaker"), "hifispeaker.fill")
+        XCTAssertEqual(icon(.usb, "DAC"), "cable.connector")
+        XCTAssertEqual(icon(.airPlay, "Kitchen HomePod"), "homepod.fill")
+        XCTAssertEqual(OutputDevice(.bluetooth, reported: " ").name, "Bluetooth")
+    }
 }

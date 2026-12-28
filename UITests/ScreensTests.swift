@@ -62,6 +62,7 @@ final class ScreensTests: XCTestCase {
         snap("9-mini-player")
         app.buttons["miniPlayer"].tap()
         XCTAssertTrue(app.buttons["like"].waitForExistence(timeout: 10))
+        XCTAssertEqual(app.staticTexts["outputDevice"].label, "AirPods Pro")
         snap("9-player")
         app.buttons["Shuffle off"].tap()
         XCTAssertTrue(app.buttons["Shuffle on"].waitForExistence(timeout: 5))
