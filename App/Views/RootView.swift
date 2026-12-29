@@ -7,20 +7,29 @@ struct RootView: View {
     @State private var showsPlayer = false
 
     var body: some View {
-        @Bindable var player = player
         TabView {
             Tab("Home", systemImage: "house.fill") { NavigationStack { HomeView() } }
             Tab("Library", systemImage: "square.stack.fill") { NavigationStack { LibraryView() } }
             Tab(role: .search) { NavigationStack { SearchView() } }
         }
         .modifier(MiniPlayerBar(isShown: player.current != nil) { showsPlayer = player.current != nil })
-        .sheet(isPresented: $showsPlayer) { NowPlayingView() }
-        .alert("Can't play that", isPresented: Binding { player.errorMessage != nil } set: { if !$0 { player.errorMessage = nil } }) {
-            Button("OK") {}
-        } message: { Text(player.errorMessage ?? "") }
+        .sheet(isPresented: $showsPlayer) { NowPlayingView().modifier(PlayProblem(isOnTop: true)) }
+        .modifier(PlayProblem(isOnTop: !showsPlayer))
         .alert("Your library couldn't be read", isPresented: .constant(library.loadError != nil)) {} message: {
             Text("Nothing was deleted. Update the app and open it again.\n\(library.loadError ?? "")")
         }
+    }
+}
+
+/// Says why a song can't play, on the screen in front. From behind the open player it would close the player.
+private struct PlayProblem: ViewModifier {
+    @Environment(Player.self) private var player
+    let isOnTop: Bool
+
+    func body(content: Content) -> some View {
+        content.alert("Can't play that", isPresented: Binding { isOnTop && player.errorMessage != nil } set: { if !$0, isOnTop { player.errorMessage = nil } }) {
+            Button("OK") {}
+        } message: { Text(player.errorMessage ?? "") }
     }
 }
 
