@@ -91,7 +91,8 @@ final class ScreensTests: XCTestCase {
         let name = app.descendants(matching: .any).matching(identifier: "songTitle").firstMatch
         sleep(1)
         name.tap()
-        let guest = labeled("Kaito Reyes", in: app)
+        // Home behind the player names the same artist, so the menu's own words are part of the search.
+        let guest = app.buttons.matching(NSPredicate(format: "label CONTAINS 'Go to artist' AND label CONTAINS 'Kaito Reyes'")).firstMatch
         XCTAssertTrue(guest.waitForExistence(timeout: 5))
         XCTAssertTrue(labeled("Go to album", in: app).exists)
         snap("15-popup")
