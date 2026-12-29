@@ -9,8 +9,10 @@ final class AudioOutput: NSObject {
     private(set) var device: OutputDevice
 
     override init() {
-        device = Self.read().device
+        let (now, port) = Self.read()
+        device = now
         super.init()
+        DiagnosticLog.note("playing on \(port)")
         NotificationCenter.default.addObserver(self, selector: #selector(changed), name: AVAudioSession.routeChangeNotification, object: nil)
     }
 

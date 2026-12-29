@@ -312,8 +312,11 @@ final class Player: NSObject {
             try await lookUp([wanted])
             guard !Task.isCancelled, queue.current == wanted.id else { return }
             guard let song = song(for: wanted) else { throw AppleMusic.Failure.notFound }
+            if Self.playsElsewhere { await lineUpAhead() }
+            guard !Task.isCancelled, queue.current == wanted.id else { return }
             let ahead = readyRun().dropFirst()
             let entries = ([song] + ahead.map(\.song)).map { MusicKit.MusicPlayer.Queue.Entry($0) }
+            DiagnosticLog.note("starting with \(entries.count) songs")
             appleBatch = zip(entries, [wanted.id] + ahead.map(\.track)).map { ($0.id, $1) }
             apple.queue = ApplicationMusicPlayer.Queue(entries, startingAt: entries[0])
             apple.state.repeatMode = queue.repeatMode == .one ? .one : MusicKit.MusicPlayer.RepeatMode.none
@@ -335,6 +338,22 @@ final class Player: NSObject {
             if ProcessInfo.processInfo.arguments.contains("-uitest") { time = 74 }
             fail(error)
         }
+    }
+
+    /// A car seems to read the list of songs only when the music starts, so there the coming songs are looked up first.
+    /// Waits a moment at most: the first song matters more than the list.
+    private func lineUpAhead() async {
+        guard readyRun().count < appleRun().count else { return }
+        var isDone = false
+        Task { try? await lookUp(appleRun()); isDone = true }
+        let limit = Date(timeIntervalSinceNow: 1.5)
+        while !isDone, !Task.isCancelled, Date() < limit { try? await Task.sleep(for: .milliseconds(40)) }
+    }
+
+    /// Whether the music goes to a car, a speaker or the like, rather than the phone itself or wired headphones.
+    private static var playsElsewhere: Bool {
+        guard let port = AVAudioSession.sharedInstance().currentRoute.outputs.first?.portType else { return false }
+        return ![.builtInSpeaker, .builtInReceiver, .headphones].contains(port)
     }
 
     private func song(for track: MusicCore.Track) -> Song? {
