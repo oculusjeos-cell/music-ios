@@ -4,19 +4,38 @@ import SwiftUI
 struct RootView: View {
     @Environment(Player.self) private var player
     @Environment(Library.self) private var library
-    @State private var showsPlayer = false
+    @Environment(Navigator.self) private var navigator
 
     var body: some View {
-        TabView {
-            Tab("Home", systemImage: "house.fill") { NavigationStack { HomeView() } }
-            Tab("Library", systemImage: "square.stack.fill") { NavigationStack { LibraryView() } }
-            Tab(role: .search) { NavigationStack { SearchView() } }
+        @Bindable var navigator = navigator
+        TabView(selection: $navigator.tab) {
+            Tab("Home", systemImage: "house.fill", value: Navigator.Tab.home) { stack(.home) { HomeView() } }
+            Tab("Library", systemImage: "square.stack.fill", value: Navigator.Tab.library) { stack(.library) { LibraryView() } }
+            Tab(value: Navigator.Tab.search, role: .search) { stack(.search) { SearchView() } }
         }
-        .modifier(MiniPlayerBar(isShown: player.current != nil) { showsPlayer = player.current != nil })
-        .sheet(isPresented: $showsPlayer) { NowPlayingView().modifier(PlayProblem(isOnTop: true)) }
-        .modifier(PlayProblem(isOnTop: !showsPlayer))
+        .modifier(MiniPlayerBar(isShown: player.current != nil) { navigator.showsPlayer = player.current != nil })
+        .sheet(isPresented: $navigator.showsPlayer) { NowPlayingView().modifier(PlayProblem(isOnTop: true)) }
+        .modifier(PlayProblem(isOnTop: !navigator.showsPlayer))
         .alert("Your library couldn't be read", isPresented: .constant(library.loadError != nil)) {} message: {
             Text("Nothing was deleted. Update the app and open it again.\n\(library.loadError ?? "")")
+        }
+    }
+
+    private func stack<Content: View>(_ tab: Navigator.Tab, @ViewBuilder content: () -> Content) -> some View {
+        NavigationStack(path: Binding { navigator.paths[tab] ?? [] } set: { navigator.paths[tab] = $0 }) {
+            content().navigationDestination(for: Navigator.Route.self) { route in
+                switch route {
+                case .artist(let artist): ArtistView(artist: artist)
+                case .release(let release): ReleaseView(release: release)
+                case .group(let group): GroupView(group: group)
+                case .playlist(let id): PlaylistView(id: id)
+                case .stats: StatsView()
+                case .settings: SettingsView()
+                case .songs(let title, let songs): SongListView(title: title, songs: songs)
+                case .savedSongs(let artist): SavedSongsView(artist: artist)
+                case .releases(let shelf): ReleaseGrid(shelf: shelf)
+                }
+            }
         }
     }
 }

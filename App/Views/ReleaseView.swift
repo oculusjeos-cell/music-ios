@@ -1,19 +1,28 @@
 import MusicCore
 import SwiftUI
 
-/// The songs of a new album or single, before it is in the library.
+/// The songs of any album or single on Apple Music.
 struct ReleaseView: View {
     @Environment(Library.self) private var library
     @Environment(Player.self) private var player
-    let release: NewReleases.Release
-    @State private var ids: [UUID] = []
+    @State private var release: NewReleases.Release
+    @State private var songs: [Track] = []
     @State private var problem: String?
 
+    init(release: NewReleases.Release) { _release = State(initialValue: release) }
+
+    private var subtitle: String {
+        guard release.date > .distantPast else { return release.artist }
+        // The day matters for something new, the year for everything else.
+        let isNew = Date().timeIntervalSince(release.date) < 300 * 86_400
+        return "\(release.artist), \(release.date.formatted(isNew ? .dateTime.month(.wide).day() : .dateTime.year()))"
+    }
+
     var body: some View {
-        let tracks = ids.compactMap { library.byID[$0] }
-        let isSaved = !tracks.isEmpty && tracks.allSatisfy(\.inLibrary)
+        let tracks = songs.map(library.stored)
+        let isSaved = !tracks.isEmpty && tracks.allSatisfy(library.has)
         List {
-            CollectionHeader(title: release.title, subtitle: "\(release.artist), \(release.date.formatted(.dateTime.month(.wide).day()))", tracks: tracks) {
+            CollectionHeader(title: release.title, subtitle: subtitle, tracks: tracks, artist: ArtistRef(name: release.artist, songID: release.songID ?? songs.first?.appleID)) {
                 ArtView(track: release.cover, size: 200, radius: 16)
             }
             if tracks.isEmpty {
@@ -21,7 +30,7 @@ struct ReleaseView: View {
                     .frame(maxWidth: .infinity).listRowSeparator(.hidden).listRowBackground(Color.clear)
             }
             ForEach(Array(tracks.enumerated()), id: \.element.id) { index, track in
-                TrackRow(track: track) { player.play(tracks, startingAt: index) }.listRowBackground(Color.clear)
+                TrackRow(track: track, showsAdd: true) { player.play(tracks, startingAt: index) }.listRowBackground(Color.clear)
             }
         }
         .listStyle(.plain).scrollContentBackground(.hidden)
@@ -29,14 +38,14 @@ struct ReleaseView: View {
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             Button(isSaved ? "In your library" : "Add to library", systemImage: isSaved ? "checkmark" : "plus") {
-                for track in tracks { library.update(track.id) { $0.inLibrary = true; $0.addedAt = Date() } }
+                for track in tracks where !library.has(track) { library.save(track) }
             }
             .disabled(tracks.isEmpty || isSaved)
         }
         .task {
-            guard ids.isEmpty else { return }
-            // Kept outside the library until the user adds them.
-            do { ids = try await NewReleases.songs(of: release).map { library.add($0).id } } catch { problem = AppleMusic.explain(error) }
+            guard songs.isEmpty else { return }
+            // Looking at an album never changes the library.
+            do { (release, songs) = try await NewReleases.open(release) } catch { problem = AppleMusic.explain(error); DiagnosticLog.failed("album", error) }
         }
     }
 }

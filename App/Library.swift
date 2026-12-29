@@ -56,6 +56,8 @@ final class Library {
     @ObservationIgnored private var inLibraryCache: (all: [Track], result: [Track])?
     @ObservationIgnored private var albumCache: (all: [Track], result: [Group])?
     @ObservationIgnored private var artistCache: (all: [Track], result: [Group])?
+    @ObservationIgnored private var knownCache: (all: [Track], result: (appleIDs: [String: UUID], songs: Set<String>))?
+    @ObservationIgnored private var savedByCache: (artist: String, all: [Track], lists: [Playlist], result: [SavedSong])?
     @ObservationIgnored private var mainArtists: [String: String] = [:]
     @ObservationIgnored private var likedCache: (lists: [Playlist], ids: Set<UUID>)?
     @ObservationIgnored private let writer = Writer()
@@ -87,6 +89,38 @@ final class Library {
         byID[track.id] = track
         save()
         return track
+    }
+
+    /// Songs that are only being looked at aren't stored. This stores one the moment something is done with it.
+    @discardableResult
+    func kept(_ track: Track) -> Track { byID[track.id] ?? add(track) }
+
+    /// The copy already here of a song Apple Music showed, if there is one.
+    func stored(_ track: Track) -> Track { byID[track.id] ?? track.appleID.flatMap { known.appleIDs[$0] }.flatMap { byID[$0] } ?? track }
+
+    /// Whether the song is in the library, also when it came from another album.
+    func has(_ track: Track) -> Bool { track.inLibrary || known.songs.contains(Recommender.songKey(track)) }
+
+    func save(_ track: Track) {
+        update(kept(track).id) { if !$0.inLibrary { $0.inLibrary = true; $0.addedAt = Date() } }
+    }
+
+    private var known: (appleIDs: [String: UUID], songs: Set<String>) {
+        let all = saved.tracks
+        if let cache = knownCache, cache.all == all { return cache.result }
+        let result = (Dictionary(all.compactMap { track in track.appleID.map { ($0, track.id) } }, uniquingKeysWith: { a, _ in a }),
+                      Set(all.filter(\.inLibrary).map(Recommender.songKey)))
+        knownCache = (all, result)
+        return result
+    }
+
+    /// The user's songs by one artist, with the playlists each is in.
+    func saved(by artist: String) -> [SavedSong] {
+        let all = saved.tracks, lists = saved.playlists
+        if let cache = savedByCache, cache.artist == artist, cache.all == all, cache.lists == lists { return cache.result }
+        let result = SavedSong.by(artist, tracks: all, playlists: lists)
+        savedByCache = (artist, all, lists, result)
+        return result
     }
 
     func update(_ id: UUID, _ change: (inout Track) -> Void) {

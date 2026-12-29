@@ -146,6 +146,8 @@ struct TrackRow: View {
     @Environment(Player.self) private var player
     let track: Track
     var note: String?
+    /// For lists from Apple Music, where most songs aren't in the library yet.
+    var showsAdd = false
     let play: () -> Void
 
     var body: some View {
@@ -170,6 +172,15 @@ struct TrackRow: View {
                 .contentShape(.rect)
             }
             .buttonStyle(.plain)
+            if showsAdd {
+                let isSaved = library.has(track)
+                Button { library.save(track) } label: {
+                    Image(systemName: isSaved ? "checkmark.circle.fill" : "plus.circle").font(.title3).frame(width: 36, height: 44)
+                        .contentTransition(.symbolEffect(.replace))
+                }
+                .buttonStyle(.plain).foregroundStyle(isSaved ? Color.accentColor : .secondary).disabled(isSaved)
+                .accessibilityLabel(isSaved ? "In your library" : "Add \(track.title) to library")
+            }
             TrackMenu(track: track)
         }
         .swipeActions(edge: .leading, allowsFullSwipe: true) {
@@ -177,7 +188,7 @@ struct TrackRow: View {
         }
         .swipeActions(edge: .trailing, allowsFullSwipe: true) {
             Button(library.isLiked(track.id) ? "Unlike" : "Like", systemImage: library.isLiked(track.id) ? "heart.slash.fill" : "heart.fill") {
-                library.toggleLike(track)
+                library.toggleLike(library.kept(track))
             }
             .tint(.pink)
         }
@@ -207,18 +218,20 @@ struct TrackActions: View {
         Button("Add to queue", systemImage: "text.append") { player.addToQueue(track) }
         Button("Start a mix from this", systemImage: "sparkles") { player.startMix(seeds: [track]) }
         Divider()
+        SongLinks(track: track)
+        Divider()
         if !track.inLibrary {
-            Button("Add to library", systemImage: "plus") { library.update(track.id) { $0.inLibrary = true; $0.addedAt = Date() } }
+            Button("Add to library", systemImage: "plus") { library.save(track) }
         }
         Button(library.isLiked(track.id) ? "Remove from Liked Songs" : "Like",
-               systemImage: library.isLiked(track.id) ? "heart.slash" : "heart") { library.toggleLike(track) }
+               systemImage: library.isLiked(track.id) ? "heart.slash" : "heart") { library.toggleLike(library.kept(track)) }
         Menu("Add to playlist", systemImage: "music.note.list") {
             ForEach(library.playlists.filter { !$0.isLikedSongs }) { list in
-                Button(list.name) { library.update(track.id) { $0.inLibrary = true }; library.append(track, to: list.id) }
+                Button(list.name) { library.save(track); library.append(library.kept(track), to: list.id) }
             }
         }
         Divider()
-        Button("Don't play this again", systemImage: "hand.thumbsdown") { library.block(track); player.forget(track) }
+        Button("Don't play this again", systemImage: "hand.thumbsdown") { let kept = library.kept(track); library.block(kept); player.forget(kept) }
         if track.inLibrary {
             Button("Remove from library", systemImage: "trash", role: .destructive) { player.forget(track); library.remove(track) }
         }

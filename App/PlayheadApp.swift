@@ -3,11 +3,13 @@ import SwiftUI
 @main
 struct PlayheadApp: App {
     @State private var model = AppModel()
+    @State private var navigator = Navigator()
     @Environment(\.scenePhase) private var phase
 
     var body: some Scene {
         WindowGroup {
             RootView()
+                .environment(navigator)
                 .environment(model.library)
                 .environment(model.player)
                 .environment(model.importer)

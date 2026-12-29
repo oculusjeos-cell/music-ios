@@ -8,6 +8,8 @@ struct NowPlayingView: View {
     @Environment(\.openDriveMode) private var openDriveMode
     @State private var panel = Panel.cover
     @State private var swipe: CGFloat = 0
+    /// Apple's list of who is on the song, for the popup behind its name.
+    @State private var credits: (song: UUID, artists: [ArtistRef])?
     private enum Panel { case cover, lyrics, queue }
 
     var body: some View {
@@ -39,18 +41,24 @@ struct NowPlayingView: View {
                     SongPager(swipe: swipe, width: 374, alignment: .leading) { song, isCurrent in
                         VStack(alignment: .leading, spacing: 3) {
                             Text(song.title).font(.title2.bold()).lineLimit(isCurrent ? 2 : 1)
-                            Text(song.artist).font(.title3).foregroundStyle(.white.opacity(0.7)).lineLimit(1)
-                            if let reason = player.reasons[song.id] {
-                                Label(reason, systemImage: "sparkles").font(.caption).lineLimit(1)
-                                    .foregroundStyle(player.isSuggestion(song) ? Color.accentColor : .white.opacity(0.7))
+                            HStack(spacing: 5) {
+                                Text(song.artist).font(.title3).lineLimit(1)
+                                Image(systemName: "chevron.down").font(.caption2.bold())
                             }
+                            .foregroundStyle(.white.opacity(0.7))
                         }
                         .frame(maxWidth: .infinity, alignment: .leading)
                     }
                     .clipped()
-                    .accessibilityElement(children: .ignore)
-                    .accessibilityLabel([track.title, track.artist, player.reasons[track.id]].compactMap { $0 }.joined(separator: ", "))
-                    .accessibilityIdentifier("songTitle")
+                    .accessibilityHidden(true)
+                    // Lies over the names, so it stays still while they slide.
+                    .overlay {
+                        Menu { SongLinks(track: track, artists: credits?.song == track.id ? credits?.artists ?? [] : []) } label: { Color.clear.contentShape(.rect) }
+                            .menuOrder(.fixed)
+                            .accessibilityLabel([track.title, track.artist, player.reasons[track.id]].compactMap { $0 }.joined(separator: ", "))
+                            .accessibilityHint("Shows its album and artists")
+                            .accessibilityIdentifier("songTitle")
+                    }
                     if player.isSuggestion(track) {
                         Button { withAnimation { player.keep(track) } } label: {
                             Image(systemName: "plus.circle.fill").font(.title2).foregroundStyle(Color.accentColor).frame(width: 44, height: 48)
@@ -64,6 +72,14 @@ struct NowPlayingView: View {
                     .accessibilityLabel(library.isLiked(track.id) ? "Unlike" : "Like")
                     .accessibilityIdentifier("like")
                     TrackMenu(track: track)
+                }
+                if let reason = player.reasons[track.id] {
+                    // On its own line, because beside the buttons it was cut off.
+                    Label(reason, systemImage: "sparkles").font(.caption).lineLimit(1).minimumScaleFactor(0.8)
+                        .foregroundStyle(player.isSuggestion(track) ? Color.accentColor : .white.opacity(0.7))
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.top, -16)
+                        .accessibilityHidden(true)
                 }
                 SongProgress(track: track)
             }
@@ -83,6 +99,14 @@ struct NowPlayingView: View {
         .sensoryFeedback(.success, trigger: track.map { library.isLiked($0.id) } ?? false) { _, liked in liked }
         .background {
             ArtBackdrop(track: track)
+        }
+        .task(id: track?.id) {
+            guard let track else { return }
+            // Songs skipped past aren't looked up.
+            try? await Task.sleep(for: .milliseconds(300))
+            guard !Task.isCancelled else { return }
+            let artists = await ArtistPage.credits(for: track)
+            if !Task.isCancelled { credits = (track.id, artists) }
         }
     }
 

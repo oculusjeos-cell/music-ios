@@ -203,7 +203,7 @@ public struct Recommender {
         return name
     }
 
-    static func songKey(_ track: Track) -> String { "\(track.title.lowercased())|\(mainArtist(track.artist))" }
+    public static func songKey(_ track: Track) -> String { "\(track.title.lowercased())|\(mainArtist(track.artist))" }
 
     private func order(_ shortlist: [(track: Track, score: Double, reason: String)], count: Int, startEnergy: Double?) -> [Pick] {
         var left = shortlist, result: [Pick] = [], recentArtists: [String] = [], albums: [String: Int] = [:]

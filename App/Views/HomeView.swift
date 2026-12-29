@@ -33,7 +33,7 @@ struct HomeView: View {
             .padding()
         }
         .navigationTitle("Home")
-        .toolbar { NavigationLink { SettingsView() } label: { Label("Settings", systemImage: "gearshape") } }
+        .toolbar { NavigationLink(value: Navigator.Route.settings) { Label("Settings", systemImage: "gearshape") } }
         .sheet(isPresented: $showsImport) { NavigationStack { ImportView() } }
         .sheet(isPresented: $showsSources) { NavigationStack { TasteSourcesView() } }
         .task(id: taste.profile.lifetime.plays + taste.profile.month.songs.count) { refresh() }
@@ -82,7 +82,7 @@ struct HomeView: View {
     private var quickGrid: some View {
         LazyVGrid(columns: [GridItem(spacing: 10), GridItem()], spacing: 10) {
             ForEach(library.playlists.filter { !$0.entries.isEmpty }.prefix(6)) { list in
-                NavigationLink { PlaylistView(id: list.id) } label: {
+                NavigationLink(value: Navigator.Route.playlist(list.id)) {
                     HStack(spacing: 10) {
                         PlaylistArt(list: list, size: 54, radius: 0)
                         Text(list.name).font(.subheadline.weight(.semibold)).lineLimit(2).multilineTextAlignment(.leading)
@@ -128,7 +128,7 @@ struct HomeView: View {
             Button { showsSources = true } label: { statsCard("Make it know your taste", "Bring your listening history from stats.fm or Spotify") }
                 .buttonStyle(.plain).accessibilityIdentifier("connectTaste")
         } else {
-            NavigationLink { StatsView() } label: {
+            NavigationLink(value: Navigator.Route.stats) {
                 statsCard("Your stats", month.artists.isEmpty ? "Your top songs and artists" : "Lately: " + month.artists.prefix(3).map(\.name).joined(separator: ", "))
             }
             .buttonStyle(.plain).accessibilityIdentifier("stats")
@@ -154,7 +154,7 @@ struct HomeView: View {
             ScrollView(.horizontal) {
                 LazyHStack(alignment: .top, spacing: 14) {
                     ForEach(releases.releases.prefix(40)) { release in
-                        NavigationLink { ReleaseView(release: release) } label: {
+                        NavigationLink(value: Navigator.Route.release(release)) {
                             CoverCard(track: release.cover, title: release.title,
                                       subtitle: "\(release.artist)\n\(release.date.formatted(.dateTime.month().day()))").frame(width: 150)
                         }

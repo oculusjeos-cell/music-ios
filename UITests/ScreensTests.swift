@@ -86,6 +86,32 @@ final class ScreensTests: XCTestCase {
         snap("10-swiped")
         app.buttons["Smart shuffle on"].tap()
         XCTAssertTrue(app.buttons["Shuffle off"].waitForExistence(timeout: 5))
+
+        // The name opens a popup with the album and everyone on the song.
+        let name = app.descendants(matching: .any).matching(identifier: "songTitle").firstMatch
+        sleep(1)
+        name.tap()
+        let guest = labeled("Kaito Reyes", in: app)
+        XCTAssertTrue(guest.waitForExistence(timeout: 5))
+        XCTAssertTrue(labeled("Go to album", in: app).exists)
+        snap("15-popup")
+        guest.tap()
+        XCTAssertTrue(app.staticTexts["Your songs"].waitForExistence(timeout: 10))
+        XCTAssertTrue(labeled("In Late Drives", in: app).exists)
+        XCTAssertTrue(app.staticTexts["Top songs"].waitForExistence(timeout: 10))
+        snap("15-artist")
+        app.swipeUp()
+        XCTAssertTrue(app.staticTexts["Albums"].waitForExistence(timeout: 5))
+        snap("15-artist-albums")
+        labeled("High Water", in: app).tap()
+        XCTAssertTrue(labeled("Second Wind", in: app).waitForExistence(timeout: 10))
+        snap("15-album")
+        app.buttons["miniPlayer"].tap()
+        XCTAssertTrue(name.waitForExistence(timeout: 10))
+        name.tap()
+        labeled("Go to album", in: app).tap()
+        XCTAssertTrue(labeled("Harbor Lights", in: app).waitForExistence(timeout: 10))
+        snap("15-song-album")
     }
 
     func testFirstOpen() {

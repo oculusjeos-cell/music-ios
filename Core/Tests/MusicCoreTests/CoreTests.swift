@@ -563,6 +563,34 @@ final class ListeningTests: XCTestCase {
         XCTAssertEqual(Set(queue.upNext), Set(ids).subtracting([ids[3], ids[4]]))
     }
 
+    func testArtistNamesAreToldApart() {
+        XCTAssertEqual(ArtistNames.split("A, B feat. C"), ["A", "B", "C"])
+        XCTAssertEqual(ArtistNames.split("Tyler, The Creator"), ["Tyler, The Creator"])
+        XCTAssertEqual(ArtistNames.split("Hall & Oates"), ["Hall & Oates"])
+        XCTAssertEqual(ArtistNames.split("A", title: "Song (feat. B & C) [Remix]"), ["A", "B", "C"])
+        XCTAssertEqual(ArtistNames.split("Daft Punk"), ["Daft Punk"])
+        let finder = ArtistNames.Finder("Samson")
+        XCTAssertFalse(finder.isOn(Track(title: "The Sixth Sense", artist: "The Real Samson")))
+        XCTAssertTrue(finder.isOn(Track(title: "One", artist: "Mira & SAMSON")))
+        XCTAssertTrue(finder.isOn(Track(title: "Two (feat. Samson)", artist: "Mira")))
+        XCTAssertFalse(finder.isOn(Track(title: "Samson", artist: "Mira")))
+        XCTAssertTrue(ArtistNames.Finder("Beyoncé").isOn(Track(title: "X", artist: "Jay, Beyonce")))
+    }
+
+    func testSavedSongsNameTheirPlaylists() {
+        let single = Track(title: "One", artist: "A"), album = Track(title: "One", artist: "A"), loose = Track(title: "Two", artist: "B feat. A")
+        let heard = Track(title: "Three", artist: "A", inLibrary: false), other = Track(title: "Four", artist: "B")
+        func list(_ name: String, _ tracks: [Track]) -> Playlist {
+            var list = Playlist(name: name)
+            list.entries = tracks.map { PlaylistEntry(trackID: $0.id, reference: SongReference(title: $0.title, artist: $0.artist)) }
+            return list
+        }
+        let found = SavedSong.by("a", tracks: [single, album, loose, heard, other], playlists: [list("Drive", [album, album]), list("Gym", [single, other])])
+        XCTAssertEqual(found.map(\.track.title), ["One", "Two"])
+        XCTAssertEqual(found[0].lists, ["Gym", "Drive"])
+        XCTAssertEqual(found[1].lists, [])
+    }
+
     func testSuggestionsAreNewAndVaried() {
         let library = [Track(title: "Known", artist: "A", appleID: "1")], heard = [Track(title: "Tried", artist: "B", appleID: "2")]
         let found = [Track(title: "Known", artist: "A", appleID: "9"), Track(title: "Tried", artist: "B", appleID: "2"),

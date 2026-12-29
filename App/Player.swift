@@ -92,6 +92,7 @@ final class Player: NSObject {
 
     /// `shuffle` nil keeps the shuffle button as the user left it.
     func play(_ tracks: [MusicCore.Track], startingAt index: Int = 0, reasons: [UUID: String] = [:], shuffle: Bool? = nil, list: UUID? = nil) {
+        let tracks = tracks.map(library.kept)
         logListen(skipped: true)
         if let shuffle { queue.setShuffle(shuffle); if !shuffle { isSmart = false } }
         self.list = list
@@ -107,6 +108,7 @@ final class Player: NSObject {
 
     /// Starts a list in a new order, from the first song of that order.
     func shuffle(_ tracks: [MusicCore.Track], list: UUID? = nil) {
+        let tracks = tracks.map(library.kept)
         let first = shuffled(tracks.map(\.id)).first
         play(tracks, startingAt: tracks.firstIndex { $0.id == first } ?? 0, shuffle: true, list: list)
     }
@@ -256,8 +258,8 @@ final class Player: NSObject {
         if !appleBatch.isEmpty { apple.state.repeatMode = mode == .one ? .one : MusicKit.MusicPlayer.RepeatMode.none }
         refreshAppleQueue()
     }
-    func playNext(_ track: MusicCore.Track) { queue.playNext(track.id); refreshAppleQueue() }
-    func addToQueue(_ track: MusicCore.Track) { queue.addToQueue(track.id); refreshAppleQueue() }
+    func playNext(_ track: MusicCore.Track) { queue.playNext(library.kept(track).id); refreshAppleQueue() }
+    func addToQueue(_ track: MusicCore.Track) { queue.addToQueue(library.kept(track).id); refreshAppleQueue() }
     func moveUpNext(from offset: Int, to target: Int) { queue.moveUpNext(from: offset, to: target); refreshAppleQueue() }
 
     /// Plays a song from the up next list right away.
@@ -280,6 +282,7 @@ final class Player: NSObject {
 
     /// Starts an endless mix, near `seeds` if there are any.
     func startMix(seeds: [MusicCore.Track] = []) {
+        let seeds = seeds.map(library.kept)
         let picks = library.recommender.picks(.init(count: 25, adventure: adventure, seeds: seeds.map(\.id)))
         play(picks.compactMap { library.byID[$0.trackID] }, reasons: Dictionary(picks.map { ($0.trackID, $0.reason) }, uniquingKeysWith: { a, _ in a }), shuffle: false)
     }

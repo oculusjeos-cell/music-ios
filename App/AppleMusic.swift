@@ -5,12 +5,13 @@ import MusicKit
 /// The Apple Music side: search, matching, new music and saving for offline.
 enum AppleMusic {
     enum Failure: LocalizedError {
-        case notAllowed, noSubscription, notFound
+        case notAllowed, noSubscription, notFound, noArtist
         var errorDescription: String? {
             switch self {
             case .notAllowed: "Allow Apple Music access in Settings to play songs."
             case .noSubscription: "This needs an active Apple Music subscription."
             case .notFound: "Apple Music doesn't have this song right now."
+            case .noArtist: "This artist isn't on Apple Music."
             }
         }
     }

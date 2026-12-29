@@ -85,7 +85,7 @@ struct StatsView: View {
                         let cover = own?.tracks.first ?? period.songs.first { $0.artist == artist.name }.flatMap { taste.track(for: $0) }
                         let card = CoverCard(track: cover ?? Track(title: artist.name, artist: artist.name), title: "\(index + 1). \(artist.name)",
                                              subtitle: period.isRankOnly ? "" : "\(Int(artist.plays).formatted()) plays", isRound: true).frame(width: 110)
-                        if let own { NavigationLink { GroupView(group: own) } label: { card }.buttonStyle(.plain) } else { card }
+                        NavigationLink(value: Navigator.Route.artist(ArtistRef(name: artist.name, songID: cover?.appleID))) { card }.buttonStyle(.plain)
                     }
                 }
             }

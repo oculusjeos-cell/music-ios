@@ -84,7 +84,7 @@ struct LibraryView: View {
         let lists = library.playlists.filter { matches($0.name) && (!offlineOnly || library.tracks(in: $0).contains(where: \.isOffline)) }
         LazyVGrid(columns: columns, spacing: 18) {
             ForEach(lists) { list in
-                NavigationLink { PlaylistView(id: list.id) } label: {
+                NavigationLink(value: Navigator.Route.playlist(list.id)) {
                     VStack(alignment: .leading, spacing: 6) {
                         PlaylistArt(list: list, radius: 12)
                         Text(list.name).font(.subheadline.weight(.semibold)).lineLimit(1)
@@ -109,7 +109,7 @@ struct LibraryView: View {
         let shown = all.filter { matches("\($0.name) \($0.artist)") && (!offlineOnly || $0.tracks.contains(where: \.isOffline)) }
         LazyVGrid(columns: columns, spacing: 18) {
             ForEach(shown) { group in
-                NavigationLink { GroupView(group: group) } label: {
+                NavigationLink(value: round ? Navigator.Route.artist(ArtistRef(name: group.name, songID: group.tracks.lazy.compactMap(\.appleID).first)) : .group(group)) {
                     CoverCard(track: group.tracks.first, title: group.name,
                               subtitle: round ? "\(group.tracks.count) \(group.tracks.count == 1 ? "song" : "songs")" : group.artist, isRound: round)
                 }
@@ -137,21 +137,18 @@ struct LibraryView: View {
     }
 }
 
-/// The songs of one artist or album.
+/// The songs of one album in the library.
 struct GroupView: View {
     @Environment(Player.self) private var player
     let group: Library.Group
 
     var body: some View {
         List {
-            CollectionHeader(title: group.name, subtitle: group.kind == .album ? group.artist : "\(group.tracks.count.formatted()) songs", tracks: group.tracks) {
-                ArtView(track: group.tracks.first, size: 200, radius: group.kind == .artist ? 100 : 16)
+            CollectionHeader(title: group.name, subtitle: group.artist, tracks: group.tracks, artist: ArtistRef(name: group.artist, songID: group.tracks.first?.appleID)) {
+                ArtView(track: group.tracks.first, size: 200, radius: 16)
             }
             ForEach(Array(group.tracks.enumerated()), id: \.element.id) { index, track in
-                TrackRow(track: track, note: group.kind == .artist ? track.album : nil) {
-                    player.play(group.tracks, startingAt: index)
-                }
-                .listRowBackground(Color.clear)
+                TrackRow(track: track) { player.play(group.tracks, startingAt: index) }.listRowBackground(Color.clear)
             }
         }
         .listStyle(.plain).scrollContentBackground(.hidden)
@@ -162,10 +159,13 @@ struct GroupView: View {
 }
 
 struct CollectionHeader<Cover: View>: View {
+    @Environment(Navigator.self) private var navigator
     let title: String
     let subtitle: String
     let tracks: [Track]
     var list: UUID?
+    /// Makes the line under the title open this artist.
+    var artist: ArtistRef?
     @ViewBuilder let cover: Cover
 
     var body: some View {
@@ -173,7 +173,12 @@ struct CollectionHeader<Cover: View>: View {
             cover.shadow(color: .black.opacity(0.4), radius: 20, y: 10)
             VStack(spacing: 2) {
                 Text(title).font(.title.bold()).multilineTextAlignment(.center)
-                Text(subtitle).font(.subheadline).foregroundStyle(.white.opacity(0.7))
+                if let artist {
+                    Button { navigator.open(.artist(artist)) } label: {
+                        HStack(spacing: 4) { Text(subtitle); Image(systemName: "chevron.right").font(.caption2.bold()) }.frame(minHeight: 32).contentShape(.rect)
+                    }
+                    .buttonStyle(.plain).font(.subheadline).foregroundStyle(.white.opacity(0.7))
+                } else { Text(subtitle).font(.subheadline).foregroundStyle(.white.opacity(0.7)) }
             }
             PlayButtons(tracks: tracks, list: list)
         }
