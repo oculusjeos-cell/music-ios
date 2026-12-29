@@ -10,20 +10,30 @@ public struct PlayQueue: Equatable, Sendable {
     public private(set) var upcoming: [UUID] = []
     public private(set) var isShuffled = false
     public var repeatMode: RepeatMode = .off
-    private var source: [UUID] = []
+    /// The list being played, in its own order.
+    public private(set) var source: [UUID] = []
+    /// Songs smart shuffle mixed in. They aren't part of the list.
+    public private(set) var suggested: Set<UUID> = []
+    /// What was really heard from this list, so turning shuffle on doesn't bring it back.
+    private var heard: Set<UUID> = []
+
+    public typealias Order = ([UUID]) -> [UUID]
 
     public init() {}
 
     public var upNext: [UUID] { manual + upcoming }
 
-    public mutating func play(_ tracks: [UUID], startingAt index: Int = 0) {
+    /// `order` shuffles, when shuffle is on.
+    public mutating func play(_ tracks: [UUID], startingAt index: Int = 0, order: Order = { $0.shuffled() }) {
         guard tracks.indices.contains(index) else { return }
         source = tracks
+        suggested = []
+        heard = []
         history = Array(tracks[..<index])
         current = tracks[index]
         upcoming = Array(tracks[(index + 1)...])
         if isShuffled {
-            upcoming = (history + upcoming).shuffled()
+            upcoming = order((history + upcoming).filter { $0 != tracks[index] })
             history = []
         }
     }
@@ -37,14 +47,36 @@ public struct PlayQueue: Equatable, Sendable {
         source += tracks
     }
 
-    public mutating func setShuffle(_ on: Bool) {
+    public mutating func setShuffle(_ on: Bool, order: Order = { $0.shuffled() }) {
         guard on != isShuffled else { return }
         isShuffled = on
         if on {
-            upcoming.shuffle()
-        } else if let current, let index = source.firstIndex(of: current) {
-            upcoming = Array(source[(index + 1)...])
+            // The songs before the one that was tapped weren't heard, so they take part too.
+            let rest = source + upcoming.filter { !source.contains($0) }
+            upcoming = order(rest.filter { $0 != current && !heard.contains($0) })
+        } else {
+            removeSuggestions()
+            // A suggested song isn't in the list, so the list goes on after the last song that was.
+            let last = ([current].compactMap { $0 } + history.reversed()).first { source.contains($0) }
+            if let last, let anchor = source.firstIndex(of: last) { upcoming = Array(source[(anchor + 1)...]) }
         }
+    }
+
+    /// Mixes new songs in, one after every `spacing` songs of the list. The next song stays the same, so nothing jumps.
+    public mutating func mixIn(_ tracks: [UUID], spacing: Int = 3) {
+        let known = Set(source + upNext + history + [current].compactMap { $0 })
+        var place = spacing - 1
+        if let last = upcoming.lastIndex(where: { suggested.contains($0) }) { place = last + 1 + spacing }
+        for track in tracks where !known.contains(track) {
+            guard place <= upcoming.count else { break }
+            upcoming.insert(track, at: place)
+            suggested.insert(track)
+            place += spacing + 1
+        }
+    }
+
+    public mutating func removeSuggestions() {
+        upcoming.removeAll { suggested.contains($0) }
     }
 
     /// Notes that the order is a shuffled one already, without changing it.
@@ -52,17 +84,18 @@ public struct PlayQueue: Equatable, Sendable {
 
     /// `ended` is true when the song finished by itself, which is the only time repeat-one applies.
     @discardableResult
-    public mutating func advance(ended: Bool = false) -> UUID? {
+    public mutating func advance(ended: Bool = false, order: Order = { $0.shuffled() }) -> UUID? {
         if ended, repeatMode == .one { return current }
-        if let current { history.append(current) }
+        if let current { history.append(current); heard.insert(current) }
         if !manual.isEmpty {
             current = manual.removeFirst()
         } else if !upcoming.isEmpty {
             current = upcoming.removeFirst()
         } else if repeatMode != .off, !source.isEmpty {
-            let order = isShuffled ? source.shuffled() : source
-            current = order[0]
-            upcoming = Array(order.dropFirst())
+            heard = []
+            let again = isShuffled ? order(source) : source
+            current = again.first
+            upcoming = Array(again.dropFirst())
         } else {
             current = nil
         }
@@ -76,6 +109,20 @@ public struct PlayQueue: Equatable, Sendable {
         let passed = (current.map { [$0] } ?? []) + upNext[..<index]
         for _ in 0...index { advance() }
         return passed
+    }
+
+    /// Makes `track` the current song because a player is playing it, wherever it is in the queue.
+    /// Returns the songs that were passed if it was ahead.
+    @discardableResult
+    public mutating func follow(to track: UUID) -> [UUID]? {
+        if let passed = jump(to: track) { return passed }
+        if history.contains(track) {
+            while current != track { goBack() }
+        } else {
+            playNext(track)
+            advance()
+        }
+        return nil
     }
 
     @discardableResult

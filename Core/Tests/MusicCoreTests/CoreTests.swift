@@ -462,4 +462,114 @@ final class ListeningTests: XCTestCase {
         XCTAssertEqual(icon(.airPlay, "Kitchen HomePod"), "homepod.fill")
         XCTAssertEqual(OutputDevice(.bluetooth, reported: " ").name, "Bluetooth")
     }
+
+    func testLedgerKeepsKnowingRenamedSongs() {
+        let tracks = (0..<4).map { _ in UUID() }
+        func entry(_ id: String, _ n: Int) -> PlayerLedger.Entry { .init(id: id, song: "s\(n)", title: "Song \(n)", artist: "Artist \(n)") }
+        var ledger = PlayerLedger((0..<3).map { (entry("a\($0)", $0), tracks[$0]) })
+        // The player renamed its entries, then one song was added.
+        ledger.update(to: [entry("b0", 0), entry("b1", 1), .init(id: "b2", title: "Song 2", artist: "Artist 2 - Album"), entry("new", 3)],
+                      added: [(entry("new", 3), tracks[3])], current: tracks[0])
+        XCTAssertEqual(ledger.held.map(\.track), tracks)
+        XCTAssertEqual(ledger.track(of: .init(id: "b2")), tracks[2])
+        XCTAssertEqual(ledger.track(of: .init(id: "c1", title: "song 1", artist: "Artist 1")), tracks[1])
+        // An id that now stands for another song is not believed.
+        XCTAssertEqual(ledger.track(of: entry("b0", 3)), tracks[3])
+        XCTAssertNil(ledger.track(of: .init(id: "x", title: "Song 1", artist: "Someone else")))
+        XCTAssertNil(ledger.track(of: .init(id: "x")))
+    }
+
+    func testQueueFollowsThePlayer() {
+        let ids = (0..<4).map { _ in UUID() }
+        var queue = PlayQueue()
+        queue.play(ids)
+        XCTAssertEqual(queue.follow(to: ids[2]), [ids[0], ids[1]])
+        XCTAssertNil(queue.follow(to: ids[0]))
+        XCTAssertEqual(queue.current, ids[0])
+        let other = UUID()
+        XCTAssertNil(queue.follow(to: other))
+        XCTAssertEqual(queue.current, other)
+        XCTAssertEqual(queue.history, [ids[0]])
+        XCTAssertEqual(queue.upNext, Array(ids.dropFirst()))
+    }
+
+    // MARK: Shuffle
+
+    private func songs(_ count: Int, artists: Int) -> [Track] {
+        (0..<count).map { Track(title: "Song \($0)", artist: "Artist \($0 % artists)", appleID: "\($0)") }
+    }
+
+    func testShuffleIsDifferentEachTimeAndSpreadsArtists() {
+        let list = songs(60, artists: 10).sorted { $0.artist < $1.artist }
+        let recommender = Recommender(tracks: list, events: [], playlists: [])
+        var random = SeededRandom(state: 5)
+        let first = recommender.shuffled(list.map(\.id), using: &random), second = recommender.shuffled(list.map(\.id), using: &random)
+        XCTAssertEqual(Set(first), Set(list.map(\.id)))
+        XCTAssertEqual(first.count, 60)
+        XCTAssertLessThan(zip(first, second).filter { $0 == $1 }.count, 8)
+        let artist = Dictionary(uniqueKeysWithValues: list.map { ($0.id, $0.artist) })
+        // The very end can run out of other artists.
+        for index in 1..<45 { XCTAssertNotEqual(artist[first[index]], artist[first[index - 1]]) }
+    }
+
+    func testShuffleHoldsBackWhatWasJustHeardAndLeansToFavorites() {
+        let list = songs(40, artists: 40), now = Date()
+        var events = list.prefix(10).map { PlayEvent(trackID: $0.id, date: now.addingTimeInterval(-1800), heard: 1, skipped: false) }
+        for day in 3..<13 {
+            events.append(PlayEvent(trackID: list[20].id, date: now.addingTimeInterval(Double(-day) * 86_400), heard: 1, skipped: false))
+            events.append(PlayEvent(trackID: list[21].id, date: now.addingTimeInterval(Double(-day) * 86_400), heard: 0.05, skipped: true))
+        }
+        let recommender = Recommender(tracks: list, events: events, playlists: [])
+        var random = SeededRandom(state: 9), loved = 0, skipped = 0
+        for _ in 0..<300 {
+            let order = recommender.shuffled(list.map(\.id), now: now, using: &random)
+            XCTAssertEqual(Set(order.suffix(10)), Set(list.prefix(10).map(\.id)))
+            loved += order.firstIndex(of: list[20].id)!
+            skipped += order.firstIndex(of: list[21].id)!
+        }
+        XCTAssertLessThan(loved, skipped)
+        // Still a shuffle: a favorite is not simply first.
+        XCTAssertGreaterThan(loved / 300, 5)
+    }
+
+    func testShuffleSkipsSecondCopies() {
+        let a = Track(title: "Same", artist: "A"), b = Track(title: "same", artist: "A feat. B"), c = Track(title: "Other", artist: "C")
+        XCTAssertEqual(Recommender(tracks: [a, b, c], events: [], playlists: []).shuffled([a.id, b.id, c.id]).count, 2)
+    }
+
+    func testSmartShuffleMixesInAndLeavesCleanly() {
+        let ids = (0..<10).map { _ in UUID() }, new = (0..<3).map { _ in UUID() }
+        var queue = PlayQueue()
+        queue.setShuffle(true)
+        queue.play(ids)
+        let next = queue.upNext[0]
+        queue.mixIn(new)
+        XCTAssertEqual(queue.upNext[0], next)
+        XCTAssertEqual([2, 6].map { queue.upNext[$0] }, Array(new.prefix(2)))
+        XCTAssertEqual(queue.suggested.count, 2 + (queue.upNext.contains(new[2]) ? 1 : 0))
+        for _ in 0..<3 { queue.advance() }
+        XCTAssertEqual(queue.current, new[0])
+        queue.setShuffle(false)
+        XCTAssertTrue(Set(queue.upNext).isDisjoint(with: new))
+        XCTAssertEqual(queue.upNext, Array(ids[(ids.firstIndex(of: queue.history.last!)! + 1)...]))
+    }
+
+    func testTurningShuffleOnLeavesOutWhatWasHeard() {
+        let ids = (0..<8).map { _ in UUID() }
+        var queue = PlayQueue()
+        queue.play(ids, startingAt: 3)
+        queue.advance()
+        queue.setShuffle(true)
+        XCTAssertEqual(Set(queue.upNext), Set(ids).subtracting([ids[3], ids[4]]))
+    }
+
+    func testSuggestionsAreNewAndVaried() {
+        let library = [Track(title: "Known", artist: "A", appleID: "1")], heard = [Track(title: "Tried", artist: "B", appleID: "2")]
+        let found = [Track(title: "Known", artist: "A", appleID: "9"), Track(title: "Tried", artist: "B", appleID: "2"),
+                     Track(title: "Fresh 1", artist: "A", appleID: "3"), Track(title: "Fresh 2", artist: "A", appleID: "4"),
+                     Track(title: "Fresh 3", artist: "C", appleID: "5"), Track(title: "Fresh 3", artist: "C", appleID: "6")]
+        let fresh = Suggestions.fresh(found, library: library, heard: heard)
+        XCTAssertEqual(fresh.map(\.appleID), ["3", "4", "5"])
+        XCTAssertEqual(Suggestions.choose(from: fresh, knownArtists: ["a"], count: 5).map(\.appleID), ["5", "3"])
+    }
 }

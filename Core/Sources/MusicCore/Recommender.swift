@@ -138,6 +138,73 @@ public struct Recommender {
         return picks(request, using: &random)
     }
 
+    /// A new order for a list each time. It is chance above all, leaning a little toward songs the user loves and away
+    /// from ones skipped or heard lately. Songs from the last hours come last, and an artist's songs are spread out.
+    public func shuffled<G: RandomNumberGenerator>(_ ids: [UUID], now: Date = Date(), using random: inout G) -> [UUID] {
+        var seen: Set<String> = [], songs: [Track] = [], unknown: [UUID] = []
+        for id in ids {
+            guard let track = byID[id] else { unknown.append(id); continue }
+            // The same song from a single and from an album counts once.
+            if seen.insert(Self.songKey(track)).inserted { songs.append(track) }
+        }
+        let wanted = Set(songs.map(\.id))
+        var tallies: [UUID: Tally] = [:], artists: [String: Tally] = [:], last: [UUID: Date] = [:]
+        for event in events where event.date <= now {
+            guard let track = byID[event.trackID] else { continue }
+            let weight = pow(0.5, now.timeIntervalSince(event.date) / Self.halfLife)
+            artists[Self.mainArtist(track.artist), default: Tally()].good += event.reward * weight
+            artists[Self.mainArtist(track.artist), default: Tally()].total += weight
+            guard wanted.contains(track.id) else { continue }
+            tallies[track.id, default: Tally()].good += event.reward * weight
+            tallies[track.id, default: Tally()].total += weight
+            last[track.id] = event.date
+        }
+        var early: [(track: Track, key: Double)] = [], late: [(track: Track, key: Double)] = []
+        for track in songs {
+            let artist = artists[Self.mainArtist(track.artist)]?.mean(prior: Self.neutral, strength: 4) ?? Self.neutral
+            let taste = (tallies[track.id] ?? Tally()).mean(prior: artist, strength: 2)
+            let love = max(known?.songs[track.id] ?? 0, 0.6 * (known?.artists[track.id] ?? 0))
+            let age = last[track.id].map { now.timeIntervalSince($0) } ?? .infinity
+            let weight = (0.4 + 0.7 * taste + 0.4 * love) * (1 - 0.85 * exp(-age / (36 * 3600)))
+            // A song with twice the weight is twice as likely to be drawn next.
+            let key = -log(Double.random(in: Double.ulpOfOne..<1, using: &random)) / max(weight, 0.01)
+            if age < 4 * 3600 { late.append((track, key)) } else { early.append((track, key)) }
+        }
+        let order = early.sorted { $0.key < $1.key }.map(\.track) + late.sorted { $0.key < $1.key }.map(\.track)
+        return Self.spread(order).map(\.id) + unknown.shuffled(using: &random)
+    }
+
+    public func shuffled(_ ids: [UUID]) -> [UUID] {
+        var random = SystemRandomNumberGenerator()
+        return shuffled(ids, using: &random)
+    }
+
+    /// Moves songs just far enough that an artist isn't heard again within the next few songs, where the list allows it.
+    static func spread(_ songs: [Track]) -> [Track] {
+        var left = Array(songs.reversed()), result: [Track] = [], recent: [String] = []
+        let gap = min(4, Set(songs.map { mainArtist($0.artist) }).count - 1)
+        while !left.isEmpty {
+            let ahead = left.suffix(40).reversed()
+            var back = 0
+            for (offset, track) in ahead.enumerated() where !recent.contains(mainArtist(track.artist)) { back = offset; break }
+            let track = left.remove(at: left.count - 1 - back)
+            result.append(track)
+            recent = Array((recent + [mainArtist(track.artist)]).suffix(max(gap, 0)))
+        }
+        return result
+    }
+
+    /// The first artist named, so "A feat. B" and "A & C" both count as A.
+    public static func mainArtist(_ artist: String) -> String {
+        var name = artist.lowercased()
+        for mark in [" feat", " ft.", " & ", ", ", " x "] {
+            if let cut = name.range(of: mark), cut.lowerBound > name.startIndex { name = String(name[..<cut.lowerBound]) }
+        }
+        return name
+    }
+
+    static func songKey(_ track: Track) -> String { "\(track.title.lowercased())|\(mainArtist(track.artist))" }
+
     private func order(_ shortlist: [(track: Track, score: Double, reason: String)], count: Int, startEnergy: Double?) -> [Pick] {
         var left = shortlist, result: [Pick] = [], recentArtists: [String] = [], albums: [String: Int] = [:]
         var energy = startEnergy

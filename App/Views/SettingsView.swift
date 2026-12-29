@@ -16,6 +16,13 @@ struct SettingsView: View {
                 Toggle("Keep playing when a list ends", isOn: $player.autoplay)
             } footer: { Text("Your mix picks what comes next.\n\nLyrics are written by people on lrclib.net, a free site. It is asked for each song by title, artist, album and length.") }
             Section {
+                LabeledContent("Crossfade", value: player.crossfade == 0 ? "Off" : "\(player.crossfade.formatted()) \(player.crossfade == 1 ? "second" : "seconds")")
+                Slider(value: $player.crossfade, in: 0...12, step: 0.5) { Text("Crossfade") } minimumValueLabel: { Text("0") } maximumValueLabel: { Text("12") }
+                    .accessibilityIdentifier("crossfade")
+            } header: { Text("Audio") } footer: {
+                Text("Each song fades into the next for this long. A change counts from the next song you pick. Songs that follow each other on an album stay unbroken.\n\nApple doesn't let apps change the equalizer or volume leveling for Apple Music songs.")
+            }
+            Section {
                 Button("Open Settings") { UIApplication.shared.open(URL(string: UIApplication.openSettingsURLString)!) }
             } header: { Text("Audio quality") } footer: {
                 Text("Apple Music plays at the quality set in Settings, Apps, Music, Audio Quality. Turn on Lossless there. The player shows what you're really hearing. Bluetooth headphones can't carry lossless.")
@@ -25,6 +32,7 @@ struct SettingsView: View {
                 Button(sendResult ?? "Send a report now") {
                     sendResult = "Sending"
                     Task {
+                        player.noteState()
                         await DiagnosticLog.checkAppleMusic()
                         do { try await DiagnosticLog.send(); sendResult = "Sent" } catch { sendResult = "Couldn't send. Tap to try again." }
                     }

@@ -31,7 +31,27 @@ final class Player: NSObject {
         didSet { UserDefaults.standard.set(adventure, forKey: "adventure") }
     }
 
+    /// How long songs overlap, in seconds. 0 is off.
+    var crossfade = UserDefaults.standard.object(forKey: "crossfade") as? Double ?? 1 {
+        didSet { UserDefaults.standard.set(crossfade, forKey: "crossfade"); setTransition() }
+    }
+
+    enum ShuffleMode { case off, on, smart }
+    var shuffleMode: ShuffleMode { !queue.isShuffled ? .off : isSmart ? .smart : .on }
+    /// Whether shuffle mixes in songs the user doesn't have.
+    private var isSmart = false
+    /// Says why smart shuffle has nothing new.
+    private(set) var smartNote: String?
+    @ObservationIgnored private var smartTask: Task<Void, Never>?
+    @ObservationIgnored private var smartRetry = Date.distantPast
+    /// Goes up with each list played, so new songs found for an old list are dropped.
+    @ObservationIgnored private var listNumber = 0
+    /// The playlist being played, which new songs can be added to.
+    private(set) var list: UUID?
+
     var current: MusicCore.Track? { queue.current.flatMap { library.byID[$0] } }
+    var nextTrack: MusicCore.Track? { queue.upNext.first.flatMap { library.byID[$0] } }
+    var previousTrack: MusicCore.Track? { queue.history.last.flatMap { library.byID[$0] } }
 
     /// Told when the song changes or the music starts or stops.
     @ObservationIgnored var onChange: (() -> Void)?
@@ -42,8 +62,10 @@ final class Player: NSObject {
     @ObservationIgnored private let library: Library
     @ObservationIgnored private let apple = ApplicationMusicPlayer.shared
     @ObservationIgnored private var filePlayer: AVAudioPlayer?
-    /// Songs in Apple's queue right now, by the id of their queue entry.
-    @ObservationIgnored private var appleBatch: [(entry: String, track: UUID)] = []
+    /// Songs in Apple's queue right now.
+    @ObservationIgnored private var appleBatch = PlayerLedger()
+    /// The last entry that was none of our songs, so it is noted once.
+    @ObservationIgnored private var unplaced: String?
     /// Apple's versions of songs, looked up ahead of time so a tap plays right away.
     @ObservationIgnored private var songs: [UUID: (libraryID: String?, song: Song)] = [:]
     @ObservationIgnored private var fillTask: Task<Void, Never>?
@@ -69,13 +91,90 @@ final class Player: NSObject {
     // MARK: Controls
 
     /// `shuffle` nil keeps the shuffle button as the user left it.
-    func play(_ tracks: [MusicCore.Track], startingAt index: Int = 0, reasons: [UUID: String] = [:], shuffle: Bool? = nil) {
+    func play(_ tracks: [MusicCore.Track], startingAt index: Int = 0, reasons: [UUID: String] = [:], shuffle: Bool? = nil, list: UUID? = nil) {
         logListen(skipped: true)
-        if let shuffle { queue.setShuffle(shuffle) }
+        if let shuffle { queue.setShuffle(shuffle); if !shuffle { isSmart = false } }
+        self.list = list
+        listNumber += 1
+        smartRetry = .distantPast
+        smartNote = nil
         self.reasons = reasons
         resumeAt = nil
-        queue.play(tracks.map(\.id), startingAt: index)
+        queue.play(tracks.map(\.id), startingAt: index) { self.shuffled($0) }
         load()
+        fillSmart()
+    }
+
+    /// Starts a list in a new order, from the first song of that order.
+    func shuffle(_ tracks: [MusicCore.Track], list: UUID? = nil) {
+        let first = shuffled(tracks.map(\.id)).first
+        play(tracks, startingAt: tracks.firstIndex { $0.id == first } ?? 0, shuffle: true, list: list)
+    }
+
+    private func shuffled(_ ids: [UUID]) -> [UUID] { library.recommender.shuffled(ids) }
+
+    /// The shuffle button: off, shuffle, smart shuffle.
+    func nextShuffleMode() {
+        smartNote = nil
+        switch shuffleMode {
+        case .off: isSmart = false; queue.setShuffle(true) { self.shuffled($0) }
+        case .on: isSmart = true; smartRetry = .distantPast; fillSmart()
+        case .smart: isSmart = false; queue.setShuffle(false)
+        }
+        refreshAppleQueue()
+    }
+
+    // MARK: Smart shuffle
+
+    /// A song smart shuffle brought in that the user hasn't kept yet.
+    func isSuggestion(_ track: MusicCore.Track) -> Bool { queue.suggested.contains(track.id) && !track.inLibrary }
+
+    /// Where keeping a suggestion puts it.
+    var keepName: String { list.flatMap { library.playlist($0) }?.name ?? "Liked Songs" }
+
+    func keep(_ track: MusicCore.Track) {
+        let name = keepName
+        library.update(track.id) { $0.inLibrary = true; $0.addedAt = Date() }
+        if let list, let home = library.playlist(list), !home.isLikedSongs { library.append(track, to: list) }
+        else if !library.isLiked(track.id) { library.toggleLike(track) }
+        reasons[track.id] = "Added to \(name)"
+    }
+
+    /// Looks for new songs when few are left ahead, and mixes them in without touching the song that plays or the next one.
+    private func fillSmart() {
+        guard shuffleMode == .smart, smartTask == nil, queue.repeatMode != .one, Date() > smartRetry,
+              queue.upNext.prefix(20).filter({ queue.suggested.contains($0) }).count < 3 else { return }
+        let number = listNumber, songs = queue.source
+        smartTask = Task {
+            let found = await newSongs(near: songs)
+            smartTask = nil
+            guard number == listNumber else { fillSmart(); return }
+            smartRetry = Date(timeIntervalSinceNow: found.isEmpty ? 300 : 90)
+            guard shuffleMode == .smart else { return }
+            smartNote = found.isEmpty ? "No new songs found right now. Your own songs keep playing." : nil
+            DiagnosticLog.note("smart shuffle: \(found.count) new songs")
+            queue.mixIn(found)
+            refreshAppleQueue()
+        }
+    }
+
+    private func newSongs(near ids: [UUID]) async -> [UUID] {
+        var artists = Set<String>()
+        // Different songs each time, so the finds differ too.
+        let seeds = shuffled(ids).compactMap { library.byID[$0] }
+            .filter { $0.appleID != nil && artists.insert(Recommender.mainArtist($0.artist)).inserted }.prefix(8)
+        let found = await AppleMusic.discover(near: Array(seeds), withOwnSongs: true)
+        let heard = Set(library.events.map(\.trackID))
+        let strangers = library.allTracks.filter { !$0.inLibrary }
+        let known = Dictionary(strangers.compactMap { track in track.appleID.map { ($0, track) } }, uniquingKeysWith: { a, _ in a })
+        let fresh = Suggestions.fresh(found, library: library.tracks, heard: strangers.filter { heard.contains($0.id) })
+            .map { track in track.appleID.flatMap { known[$0] } ?? track }
+        let owned = Set(library.tracks.map { Recommender.mainArtist($0.artist) })
+        return Suggestions.choose(from: library.ranked(fresh, near: seeds.map(\.id)), knownArtists: owned, count: 10).map { track in
+            let kept = library.add(track)
+            reasons[kept.id] = owned.contains(Recommender.mainArtist(track.artist)) ? "New song, by an artist you have" : "New artist for you"
+            return kept.id
+        }
     }
 
     func toggle() {
@@ -98,12 +197,18 @@ final class Player: NSObject {
         logListen(skipped: true)
         topUp()
         let held = neighbor(1)
-        queue.advance()
+        queue.advance { self.shuffled($0) }
         if let held, held == queue.current { moveApple(to: held, forward: true) } else { load() }
+        fillSmart()
     }
 
     func previous() {
-        if time > 4 || queue.history.isEmpty { seek(to: 0); return }
+        if time > 4 || queue.history.isEmpty { seek(to: 0) } else { back() }
+    }
+
+    /// Always goes to the song before, also late in a song.
+    func back() {
+        guard !queue.history.isEmpty else { return }
         resumeAt = nil
         logListen(skipped: true)
         let held = neighbor(-1)
@@ -114,8 +219,8 @@ final class Player: NSObject {
     /// The song Apple's player holds right before or after the current one.
     private func neighbor(_ step: Int) -> UUID? {
         guard filePlayer == nil, !isLoading, let current = queue.current,
-              let index = appleBatch.lastIndex(where: { $0.track == current }), appleBatch.indices.contains(index + step) else { return nil }
-        return appleBatch[index + step].track
+              let index = appleBatch.held.lastIndex(where: { $0.track == current }), appleBatch.held.indices.contains(index + step) else { return nil }
+        return appleBatch.held[index + step].track
     }
 
     /// Moves within the songs Apple's player already holds, which starts them without a gap.
@@ -143,10 +248,9 @@ final class Player: NSObject {
     func seek(to seconds: TimeInterval) {
         time = seconds
         if resumeAt != nil { resumeAt = seconds; return }
-        if let filePlayer { filePlayer.currentTime = seconds; updateNowPlaying() } else { apple.playbackTime = seconds }
+        if let filePlayer { filePlayer.currentTime = seconds; filePlayer.volume = 1; isFading = false; updateNowPlaying() } else { apple.playbackTime = seconds }
     }
 
-    func setShuffle(_ on: Bool) { queue.setShuffle(on); refreshAppleQueue() }
     func setRepeat(_ mode: RepeatMode) {
         queue.repeatMode = mode
         if !appleBatch.isEmpty { apple.state.repeatMode = mode == .one ? .one : MusicKit.MusicPlayer.RepeatMode.none }
@@ -189,11 +293,14 @@ final class Player: NSObject {
         skipTask?.cancel()
         filePlayer?.stop()
         filePlayer = nil
-        appleBatch = []
+        appleBatch = .init()
         expected = nil
         startedAt = .distantPast
         // The order is Redline's, so nothing is shuffled again. The button keeps showing how it was left.
         let shuffled = queue.isShuffled
+        isSmart = false
+        list = nil
+        listNumber += 1
         queue.setShuffle(false)
         queue.play(tracks.map(\.id))
         if shuffled { queue.markShuffled() }
@@ -214,8 +321,9 @@ final class Player: NSObject {
     private func step(ended: Bool = false) {
         resumeAt = nil
         topUp()
-        queue.advance(ended: ended)
+        queue.advance(ended: ended) { self.shuffled($0) }
         load()
+        fillSmart()
     }
 
     private func topUp() {
@@ -242,7 +350,7 @@ final class Player: NSObject {
         expected = nil
         filePlayer?.stop()
         filePlayer = nil
-        appleBatch = []
+        appleBatch = .init()
         appleHasPlayed = false
         ticker?.invalidate()
         time = resumeAt ?? 0
@@ -266,10 +374,17 @@ final class Player: NSObject {
 
     private func tick() {
         defer { tellIfChanged() }
-        if let filePlayer { time = filePlayer.currentTime } else if !appleBatch.isEmpty { syncWithApple() }
+        if let filePlayer {
+            time = filePlayer.currentTime
+            let left = filePlayer.duration - time
+            if crossfade > 0, !isFading, filePlayer.isPlaying, left < crossfade + 0.25 { isFading = true; filePlayer.setVolume(0, fadeDuration: max(0.1, left)) }
+        } else if !appleBatch.isEmpty { syncWithApple() }
     }
 
     // MARK: Own files
+
+    /// A file is fading out.
+    @ObservationIgnored private var isFading = false
 
     private func playFile(_ track: MusicCore.Track, _ url: URL) {
         do {
@@ -280,7 +395,10 @@ final class Player: NSObject {
             try? session.setPreferredSampleRate(player.format.sampleRate)
             try session.setActive(true)
             player.delegate = self
+            isFading = false
+            if crossfade > 0 { player.volume = 0 }
             player.play()
+            if crossfade > 0 { player.setVolume(1, fadeDuration: crossfade) }
             filePlayer = player
             ownsRemote = true
             isPlaying = true
@@ -305,6 +423,8 @@ final class Player: NSObject {
     }
 
     /// Starts the current song by itself, which is quick. The songs after it follow while it plays.
+    private func setTransition() { apple.transition = crossfade > 0 ? .crossfade(duration: crossfade) : .none }
+
     private func playApple() async {
         topUp()
         guard let wanted = current else { return }
@@ -317,7 +437,9 @@ final class Player: NSObject {
             let ahead = readyRun().dropFirst()
             let entries = ([song] + ahead.map(\.song)).map { MusicKit.MusicPlayer.Queue.Entry($0) }
             DiagnosticLog.note("starting with \(entries.count) songs")
-            appleBatch = zip(entries, [wanted.id] + ahead.map(\.track)).map { ($0.id, $1) }
+            appleBatch = PlayerLedger(zip(entries, [(track: wanted.id, song: song)] + ahead).map { (Self.describe($0, as: $1.song), $1.track) })
+            // Apple's player takes the fade over only together with a new queue.
+            setTransition()
             apple.queue = ApplicationMusicPlayer.Queue(entries, startingAt: entries[0])
             apple.state.repeatMode = queue.repeatMode == .one ? .one : MusicKit.MusicPlayer.RepeatMode.none
             apple.state.shuffleMode = .off
@@ -331,7 +453,7 @@ final class Player: NSObject {
             refreshAppleQueue()
         } catch {
             guard !Task.isCancelled else { return }
-            appleBatch = []
+            appleBatch = .init()
             isLoading = false
             isPlaying = false
             // Sample songs can't play, so screen tests show one that is part way through.
@@ -405,28 +527,56 @@ final class Player: NSObject {
             let first = apple.queue.entries.index(after: index)
             let existing = apple.queue.entries[first...].map { trackID(of: $0) }
             guard let kept = QueueDiff.keep(existing: existing, wanted: wanted.map { Optional($0.track) }) else { return }
-            let added = wanted.dropFirst(kept).map { (track: $0.track, entry: MusicKit.MusicPlayer.Queue.Entry($0.song)) }
+            let added = wanted.dropFirst(kept).map { (track: $0.track, song: $0.song, entry: MusicKit.MusicPlayer.Queue.Entry($0.song)) }
             let start = apple.queue.entries.index(first, offsetBy: kept)
             apple.queue.entries.replaceSubrange(start..<apple.queue.entries.endIndex, with: added.map(\.entry))
-            let stay = Set(apple.queue.entries.map(\.id))
-            appleBatch = appleBatch.filter { stay.contains($0.entry) } + added.map { ($0.entry.id, $0.track) }
+            appleBatch.update(to: apple.queue.entries.map { Self.describe($0) },
+                              added: added.map { (Self.describe($0.entry, as: $0.song), $0.track) }, current: current)
             // A car reads the names of coming songs from here.
             let unnamed = apple.queue.entries.count { $0.title.isEmpty }
             DiagnosticLog.note("queue changed, \(apple.queue.entries.count) songs, \(unnamed) without a name")
         }
     }
 
-    /// Which of our songs a queue entry is. Apple can give an entry a new id, so its song is the second way to tell.
+    /// Which of our songs a queue entry is.
     private func trackID(of entry: MusicKit.MusicPlayer.Queue.Entry) -> UUID? {
-        if let known = appleBatch.first(where: { $0.entry == entry.id }) { return known.track }
-        guard case .song(let song)? = entry.item else { return nil }
-        let candidates = Set(appleBatch.map(\.track))
-        return songs.first { candidates.contains($0.key) && $0.value.song.id == song.id }?.key
+        appleBatch.track(of: Self.describe(entry), current: queue.current)
+    }
+
+    /// `song` is what the entry was made from. Apple's player leaves parts of it out at times.
+    private static func describe(_ entry: MusicKit.MusicPlayer.Queue.Entry, as song: Song? = nil) -> PlayerLedger.Entry {
+        var song = song
+        if song == nil, case .song(let item)? = entry.item { song = item }
+        let title = song.map(\.title) ?? ""
+        return .init(id: entry.id, song: song?.id.rawValue ?? "", title: title.isEmpty ? entry.title : title,
+                     artist: song.map(\.artistName) ?? entry.subtitle ?? "")
+    }
+
+    /// The song Apple is playing. If it isn't one we lined up, the library is searched for it, so the screen never keeps an old song.
+    private func playingNow() -> UUID? {
+        guard let entry = apple.queue.currentEntry else { return nil }
+        if let track = trackID(of: entry) { unplaced = nil; return track }
+        guard unplaced != entry.id else { return nil }
+        unplaced = entry.id
+        let about = Self.describe(entry)
+        let found = library.tracks.first { !about.song.isEmpty && ($0.appleID == about.song || $0.libraryID == about.song) }
+            ?? library.tracks.first { !about.title.isEmpty && !about.artist.isEmpty && $0.title == about.title && about.artist.localizedCaseInsensitiveContains($0.artist) }
+        DiagnosticLog.note("playing a song it didn't line up, has id \(!about.song.isEmpty), has name \(!about.title.isEmpty), in library \(found != nil)")
+        return found?.id
+    }
+
+    /// Notes for a report whether the screen and Apple's player agree. Names no song.
+    func noteState() {
+        guard filePlayer == nil, !appleBatch.isEmpty else { DiagnosticLog.note("player: nothing from Apple Music"); return }
+        guard let entry = apple.queue.currentEntry else { DiagnosticLog.note("player: Apple has no current song"); return }
+        let about = Self.describe(entry), shown = queue.current
+        let index = apple.queue.entries.firstIndex { $0.id == entry.id }.map { apple.queue.entries.distance(from: apple.queue.entries.startIndex, to: $0) }
+        DiagnosticLog.note("player: shown song \(trackID(of: entry) == shown ? "is" : "is NOT") Apple's, same name \(about.title == current?.title), entry \(index ?? -1) of \(apple.queue.entries.count), \(appleBatch.held.count) known")
     }
 
     private func syncWithApple() {
         guard filePlayer == nil, !appleBatch.isEmpty, !isLoading else { return }
-        let playing = apple.queue.currentEntry.flatMap { trackID(of: $0) }
+        let playing = playingNow()
         if let goal = expected {
             if playing == goal.track || Date() > goal.until { expected = nil; refreshAppleQueue() } else { return }
         }
@@ -448,7 +598,8 @@ final class Player: NSObject {
             moved(to: playing)
             DiagnosticLog.note("song changed, \(apple.queue.currentEntry?.title.isEmpty == false ? "has" : "has NO") name")
             refreshAppleQueue()
-        } else if appleHasPlayed, queue.current == appleBatch.last?.track, status == .stopped || (status == .paused && nearEnd && apple.playbackTime < 1) {
+            fillSmart()
+        } else if appleHasPlayed, queue.current == appleBatch.held.last?.track, status == .stopped || (status == .paused && nearEnd && apple.playbackTime < 1) {
             // Apple's batch ran out, so the next song is a file or a new batch.
             logListen(skipped: false, heardAll: true)
             step(ended: true)
@@ -466,9 +617,8 @@ final class Player: NSObject {
         let elapsed = Date().timeIntervalSince(startedAt)
         let before = queue
         let position = time
-        guard let passed = queue.jump(to: track) else {
-            // The user went back from the lock screen.
-            while queue.current != track, !queue.history.isEmpty { queue.goBack() }
+        guard let passed = queue.follow(to: track) else {
+            // The user went back from the lock screen, or Apple's player holds a song that left our queue.
             startedAt = Date()
             return
         }

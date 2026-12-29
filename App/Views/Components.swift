@@ -245,14 +245,15 @@ struct PlaylistArt: View {
 struct PlayButtons: View {
     @Environment(Player.self) private var player
     let tracks: [Track]
+    var list: UUID?
 
     var body: some View {
         HStack(spacing: 12) {
-            Button { player.play(tracks, shuffle: false) } label: {
+            Button { player.play(tracks, shuffle: false, list: list) } label: {
                 Label { Text("Play") } icon: { Image(systemName: "play.fill").foregroundStyle(.white) }.frame(maxWidth: .infinity)
             }
             .buttonStyle(.borderedProminent)
-            Button { player.play(tracks, startingAt: Int.random(in: tracks.indices), shuffle: true) } label: {
+            Button { player.shuffle(tracks, list: list) } label: {
                 Label("Shuffle", systemImage: "shuffle").frame(maxWidth: .infinity)
             }
             .buttonStyle(.bordered)

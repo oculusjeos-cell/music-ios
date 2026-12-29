@@ -95,7 +95,7 @@ struct LibraryView: View {
                 }
                 .buttonStyle(.plain)
                 .contextMenu {
-                    Button("Play", systemImage: "play") { player.play(library.tracks(in: list), shuffle: false) }
+                    Button("Play", systemImage: "play") { player.play(library.tracks(in: list), shuffle: false, list: list.id) }
                     if !(list.isLikedSongs && list.origin == .local) {
                         Button("Delete playlist", systemImage: "trash", role: .destructive) { deleting = list }
                     }
@@ -165,6 +165,7 @@ struct CollectionHeader<Cover: View>: View {
     let title: String
     let subtitle: String
     let tracks: [Track]
+    var list: UUID?
     @ViewBuilder let cover: Cover
 
     var body: some View {
@@ -174,7 +175,7 @@ struct CollectionHeader<Cover: View>: View {
                 Text(title).font(.title.bold()).multilineTextAlignment(.center)
                 Text(subtitle).font(.subheadline).foregroundStyle(.white.opacity(0.7))
             }
-            PlayButtons(tracks: tracks)
+            PlayButtons(tracks: tracks, list: list)
         }
         .frame(maxWidth: .infinity).listRowSeparator(.hidden).listRowBackground(Color.clear)
     }
@@ -203,9 +204,9 @@ struct PlaylistView: View {
         if let list = library.playlist(id) {
             let tracks = library.tracks(in: list), shown = arranged(tracks)
             List {
-                CollectionHeader(title: list.name, subtitle: summary(tracks), tracks: shown) { PlaylistArt(list: list, size: 200, radius: 16) }
+                CollectionHeader(title: list.name, subtitle: summary(tracks), tracks: shown, list: id) { PlaylistArt(list: list, size: 200, radius: 16) }
                 ForEach(Array(shown.enumerated()), id: \.offset) { index, track in
-                    TrackRow(track: track) { player.play(shown, startingAt: index) }
+                    TrackRow(track: track) { player.play(shown, startingAt: index, list: id) }
                         .listRowBackground(Color.clear)
                 }
                 if !list.missing.isEmpty, filter.isEmpty {

@@ -66,13 +66,26 @@ final class ScreensTests: XCTestCase {
         snap("9-player")
         app.buttons["Shuffle off"].tap()
         XCTAssertTrue(app.buttons["Shuffle on"].waitForExistence(timeout: 5))
+        app.buttons["Shuffle on"].tap()
+        XCTAssertTrue(app.buttons["Smart shuffle on"].waitForExistence(timeout: 5))
         app.buttons["Lyrics"].tap()
         XCTAssertTrue(app.buttons["And I am almost home"].waitForExistence(timeout: 5))
         sleep(1)
         snap("10-lyrics")
         app.buttons["Queue"].tap()
         XCTAssertTrue(app.staticTexts["Up next"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Add '")).firstMatch.waitForExistence(timeout: 5))
         snap("10-queue")
+        // Covers and names follow the finger to the next song and back.
+        app.buttons["Queue"].tap()
+        let before = app.staticTexts.matching(identifier: "songTitle").firstMatch.label
+        app.windows.firstMatch.coordinate(withNormalizedOffset: CGVector(dx: 0.85, dy: 0.35))
+            .press(forDuration: 0.05, thenDragTo: app.windows.firstMatch.coordinate(withNormalizedOffset: CGVector(dx: 0.1, dy: 0.35)))
+        if app.alerts.buttons["OK"].waitForExistence(timeout: 15) { app.alerts.buttons["OK"].tap() }
+        XCTAssertNotEqual(app.staticTexts.matching(identifier: "songTitle").firstMatch.label, before)
+        snap("10-swiped")
+        app.buttons["Smart shuffle on"].tap()
+        XCTAssertTrue(app.buttons["Shuffle off"].waitForExistence(timeout: 5))
     }
 
     func testFirstOpen() {
@@ -101,6 +114,9 @@ final class ScreensTests: XCTestCase {
         app.launchArguments = ["-uitest", "-sends"]
         app.launch()
         app.buttons["Settings"].tap()
+        XCTAssertTrue(app.sliders["crossfade"].waitForExistence(timeout: 10))
+        snap("14-audio")
+        app.swipeUp()
         let send = app.buttons["Send a report now"]
         XCTAssertTrue(send.waitForExistence(timeout: 10))
         send.tap()

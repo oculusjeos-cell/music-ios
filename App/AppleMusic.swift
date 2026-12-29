@@ -196,21 +196,28 @@ enum AppleMusic {
     // MARK: New music
 
     /// Songs by artists close to the ones the user plays, for the recommender to rank.
-    static func discover(near tracks: [MusicCore.Track]) async -> [MusicCore.Track] {
-        await withTaskGroup(of: [MusicCore.Track].self) { group in
+    /// `withOwnSongs` also takes songs by the same artists.
+    static func discover(near tracks: [MusicCore.Track], withOwnSongs: Bool = false) async -> [MusicCore.Track] {
+        if ProcessInfo.processInfo.arguments.contains("-uitest") { return sampleFinds }
+        return await withTaskGroup(of: [MusicCore.Track].self) { group in
             for appleID in tracks.compactMap(\.appleID).prefix(10) {
-                group.addTask { (try? await discover(nearSong: appleID)) ?? [] }
+                group.addTask { (try? await discover(nearSong: appleID, withOwnSongs: withOwnSongs)) ?? [] }
             }
             return await group.reduce(into: []) { $0 += $1 }
         }
     }
 
-    private static func discover(nearSong id: String) async throws -> [MusicCore.Track] {
+    private static let sampleFinds = [("Glass Harbor", "Neon Atlas"), ("Long Way Up", "Mira Vale"), ("Copper Sky", "The Foxgloves")].map {
+        MusicCore.Track(title: $0.0, artist: $0.1, genre: "Indie", year: 2025, duration: 201, appleID: $0.0, inLibrary: false)
+    }
+
+    private static func discover(nearSong id: String, withOwnSongs: Bool) async throws -> [MusicCore.Track] {
         var request = MusicCatalogResourceRequest<Song>(matching: \.id, equalTo: MusicItemID(id))
         request.properties = [.artists]
         guard let artist = try await request.response().items.first?.artists?.first else { return [] }
         let similar = try await artist.with([.similarArtists]).similarArtists ?? []
         var songs: [MusicCore.Track] = []
+        if withOwnSongs, let own = try? await artist.with([.topSongs]).topSongs { songs += own.shuffled().prefix(6).map { track(from: $0, inLibrary: false) } }
         for other in similar.shuffled().prefix(3) {
             songs += try await other.with([.topSongs]).topSongs?.prefix(5).map { track(from: $0, inLibrary: false) } ?? []
         }

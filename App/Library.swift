@@ -274,6 +274,14 @@ final class Library {
         Recommender(tracks: saved.tracks, events: saved.events, playlists: saved.playlists, blocked: saved.blocked, taste: taste)
     }
 
+    /// Songs the user may not have yet, best fit first.
+    func ranked(_ songs: [Track], near seeds: [UUID]) -> [Track] {
+        let ids = Set(songs.map(\.id)), byID = Dictionary(songs.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
+        let all = saved.tracks.filter { !ids.contains($0.id) }
+        return Recommender(tracks: all + songs, events: saved.events, playlists: saved.playlists, blocked: saved.blocked, taste: taste)
+            .picks(.init(count: songs.count, adventure: 0.6, seeds: seeds, exclude: Set(all.map(\.id)))).compactMap { byID[$0.trackID] }
+    }
+
     // MARK: Browsing
 
     /// An artist or an album, made from the songs in the library.

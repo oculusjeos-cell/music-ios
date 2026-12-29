@@ -18,36 +18,44 @@ struct NowPlayingView: View {
                 Spacer(minLength: 0)
                 GeometryReader { space in
                     let side = min(space.size.width, space.size.height)
-                    ArtView(track: track, size: side, radius: 20)
-                        .shadow(color: .black.opacity(0.4), radius: 30, y: 16)
-                        .scaleEffect(player.isPlaying ? 1 : 0.9)
-                        .animation(.spring(duration: 0.45), value: player.isPlaying)
-                        .offset(x: swipe)
-                        .opacity(1 - min(0.6, abs(swipe) / 400))
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
-                        .contentShape(.rect)
-                        .onTapGesture(count: 2) { if let track, !library.isLiked(track.id) { library.toggleLike(track) } }
-                        .gesture(DragGesture(minimumDistance: 20).onChanged {
-                            // Mostly sideways only, so pulling down still closes the player.
-                            swipe = abs($0.translation.width) > abs($0.translation.height) ? $0.translation.width : 0
-                        }.onEnded { _ in
-                            if swipe < -90 { player.next() } else if swipe > 90 { player.previous() }
-                            withAnimation(.spring(duration: 0.35)) { swipe = 0 }
-                        })
+                    // Far enough apart that the covers beside this one are just off the screen.
+                    let step = space.size.width + 36
+                    SongPager(swipe: swipe, width: step) { song, isCurrent in
+                        ArtView(track: song, size: side, radius: 20)
+                            .shadow(color: .black.opacity(0.4), radius: 30, y: 16)
+                            .scaleEffect(isCurrent && !player.isPlaying ? 0.9 : 1)
+                            .animation(.spring(duration: 0.45), value: player.isPlaying)
+                    }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .modifier(SongSwipe(swipe: $swipe, width: step))
+                    .onTapGesture(count: 2) { if let track, !library.isLiked(track.id) { library.toggleLike(track) } }
                 }
                 .frame(maxHeight: 360)
                 Spacer(minLength: 0)
             }
             if let track {
                 HStack {
-                    VStack(alignment: .leading, spacing: 3) {
-                        Text(track.title).font(.title2.bold()).lineLimit(2)
-                        Text(track.artist).font(.title3).foregroundStyle(.white.opacity(0.7)).lineLimit(1)
-                        if let reason = player.reasons[track.id] {
-                            Label(reason, systemImage: "sparkles").font(.caption).foregroundStyle(.white.opacity(0.7)).lineLimit(1)
+                    // The names move with the covers.
+                    SongPager(swipe: swipe, width: 374, alignment: .leading) { song, isCurrent in
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text(song.title).font(.title2.bold()).lineLimit(isCurrent ? 2 : 1)
+                                .accessibilityIdentifier(isCurrent ? "songTitle" : "")
+                            Text(song.artist).font(.title3).foregroundStyle(.white.opacity(0.7)).lineLimit(1)
+                            if let reason = player.reasons[song.id] {
+                                Label(reason, systemImage: "sparkles").font(.caption).lineLimit(1)
+                                    .foregroundStyle(player.isSuggestion(song) ? Color.accentColor : .white.opacity(0.7))
+                            }
                         }
+                        .frame(maxWidth: .infinity, alignment: .leading)
                     }
-                    Spacer()
+                    .clipped()
+                    if player.isSuggestion(track) {
+                        Button { withAnimation { player.keep(track) } } label: {
+                            Image(systemName: "plus.circle.fill").font(.title2).foregroundStyle(Color.accentColor).frame(width: 44, height: 48)
+                        }
+                        .accessibilityLabel("Add to \(player.keepName)")
+                        .accessibilityIdentifier("keep")
+                    }
                     Button { library.toggleLike(track) } label: {
                         Image(systemName: library.isLiked(track.id) ? "heart.fill" : "heart").font(.title2).frame(width: 48, height: 48)
                     }
@@ -82,11 +90,26 @@ struct NowPlayingView: View {
             .accessibilityLabel(name)
     }
 
+    private var shuffleName: String {
+        switch player.shuffleMode {
+        case .off: "Shuffle off"
+        case .on: "Shuffle on"
+        case .smart: "Smart shuffle on"
+        }
+    }
+
     private var controls: some View {
         HStack {
-            Button { player.setShuffle(!player.queue.isShuffled) } label: { Image(systemName: "shuffle").font(.title3).frame(width: 44, height: 56) }
-                .foregroundStyle(player.queue.isShuffled ? Color.accentColor : .white)
-                .accessibilityLabel(player.queue.isShuffled ? "Shuffle on" : "Shuffle off")
+            Button { withAnimation { player.nextShuffleMode() } } label: {
+                Image(systemName: "shuffle").font(.title3)
+                    .overlay(alignment: .topTrailing) {
+                        if player.shuffleMode == .smart { Image(systemName: "sparkles").font(.caption.bold()).offset(x: 11, y: -8).transition(.scale.combined(with: .opacity)) }
+                    }
+                    .frame(width: 44, height: 56)
+            }
+            .foregroundStyle(player.shuffleMode == .off ? .white : Color.accentColor)
+            .accessibilityLabel(shuffleName)
+            .sensoryFeedback(.selection, trigger: player.shuffleMode)
             Spacer()
             Button { player.previous() } label: { Image(systemName: "backward.fill").font(.title).frame(width: 56, height: 56) }
                 .accessibilityLabel("Previous song")
@@ -135,7 +158,10 @@ private struct QueueView: View {
 
     var body: some View {
         List {
-            Section("Up next") {
+            Section {
+                if let note = player.smartNote {
+                    Text(note).font(.caption).foregroundStyle(.white.opacity(0.7)).listRowBackground(Color.clear)
+                }
                 ForEach(Array(player.queue.upNext.enumerated()), id: \.offset) { offset, id in
                     if let track = library.byID[id] {
                         Button { player.skip(to: offset) } label: {
@@ -143,9 +169,20 @@ private struct QueueView: View {
                                 ArtView(track: track, size: 44, radius: 6)
                                 VStack(alignment: .leading) {
                                     Text(track.title).lineLimit(1)
-                                    Text(player.reasons[id] ?? track.artist).font(.caption).foregroundStyle(.white.opacity(0.7)).lineLimit(1)
+                                    if player.isSuggestion(track) {
+                                        Label("New: \(track.artist)", systemImage: "sparkles").font(.caption).foregroundStyle(Color.accentColor).lineLimit(1)
+                                    } else {
+                                        Text(player.reasons[id] ?? track.artist).font(.caption).foregroundStyle(.white.opacity(0.7)).lineLimit(1)
+                                    }
                                 }
                                 Spacer(minLength: 0)
+                                if player.isSuggestion(track) {
+                                    Button { withAnimation { player.keep(track) } } label: {
+                                        Image(systemName: "plus.circle").font(.title3).foregroundStyle(Color.accentColor).frame(width: 44, height: 44)
+                                    }
+                                    .buttonStyle(.plain)
+                                    .accessibilityLabel("Add \(track.title) to \(player.keepName)")
+                                }
                             }
                             .contentShape(.rect)
                         }
@@ -155,6 +192,14 @@ private struct QueueView: View {
                 .onDelete { offsets in offsets.sorted(by: >).forEach(player.removeUpNext) }
                 .onMove { from, to in if let first = from.first { player.moveUpNext(from: first, to: to) } }
                 .listRowBackground(Color.clear)
+            } header: {
+                HStack {
+                    Text("Up next")
+                    Spacer()
+                    if player.shuffleMode != .off {
+                        Label(player.shuffleMode == .smart ? "Smart shuffle" : "Shuffle", systemImage: player.shuffleMode == .smart ? "sparkles" : "shuffle").font(.caption)
+                    }
+                }
             }
         }
         .listStyle(.plain).scrollContentBackground(.hidden)
