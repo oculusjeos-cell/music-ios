@@ -78,11 +78,11 @@ final class ScreensTests: XCTestCase {
         snap("10-queue")
         // Covers and names follow the finger to the next song and back.
         app.buttons["Queue"].tap()
-        let before = app.staticTexts.matching(identifier: "songTitle").firstMatch.label
+        let before = app.descendants(matching: .any).matching(identifier: "songTitle").firstMatch.label
         app.windows.firstMatch.coordinate(withNormalizedOffset: CGVector(dx: 0.85, dy: 0.35))
             .press(forDuration: 0.05, thenDragTo: app.windows.firstMatch.coordinate(withNormalizedOffset: CGVector(dx: 0.1, dy: 0.35)))
         if app.alerts.buttons["OK"].waitForExistence(timeout: 15) { app.alerts.buttons["OK"].tap() }
-        XCTAssertNotEqual(app.staticTexts.matching(identifier: "songTitle").firstMatch.label, before)
+        XCTAssertNotEqual(app.descendants(matching: .any).matching(identifier: "songTitle").firstMatch.label, before)
         snap("10-swiped")
         app.buttons["Smart shuffle on"].tap()
         XCTAssertTrue(app.buttons["Shuffle off"].waitForExistence(timeout: 5))

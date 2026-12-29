@@ -39,7 +39,6 @@ struct NowPlayingView: View {
                     SongPager(swipe: swipe, width: 374, alignment: .leading) { song, isCurrent in
                         VStack(alignment: .leading, spacing: 3) {
                             Text(song.title).font(.title2.bold()).lineLimit(isCurrent ? 2 : 1)
-                                .accessibilityIdentifier(isCurrent ? "songTitle" : "")
                             Text(song.artist).font(.title3).foregroundStyle(.white.opacity(0.7)).lineLimit(1)
                             if let reason = player.reasons[song.id] {
                                 Label(reason, systemImage: "sparkles").font(.caption).lineLimit(1)
@@ -49,6 +48,9 @@ struct NowPlayingView: View {
                         .frame(maxWidth: .infinity, alignment: .leading)
                     }
                     .clipped()
+                    .accessibilityElement(children: .ignore)
+                    .accessibilityLabel([track.title, track.artist, player.reasons[track.id]].compactMap { $0 }.joined(separator: ", "))
+                    .accessibilityIdentifier("songTitle")
                     if player.isSuggestion(track) {
                         Button { withAnimation { player.keep(track) } } label: {
                             Image(systemName: "plus.circle.fill").font(.title2).foregroundStyle(Color.accentColor).frame(width: 44, height: 48)
@@ -170,7 +172,8 @@ private struct QueueView: View {
                                 VStack(alignment: .leading) {
                                     Text(track.title).lineLimit(1)
                                     if player.isSuggestion(track) {
-                                        Label("New: \(track.artist)", systemImage: "sparkles").font(.caption).foregroundStyle(Color.accentColor).lineLimit(1)
+                                        HStack(spacing: 4) { Image(systemName: "sparkles"); Text("New: \(track.artist)").lineLimit(1) }
+                                            .font(.caption).foregroundStyle(Color.accentColor)
                                     } else {
                                         Text(player.reasons[id] ?? track.artist).font(.caption).foregroundStyle(.white.opacity(0.7)).lineLimit(1)
                                     }
