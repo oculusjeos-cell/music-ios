@@ -28,10 +28,32 @@ enum ArtStore {
     static func load(_ url: URL?) async -> Art? {
         guard let url else { return nil }
         if let art = cached(url) { return art }
+        if let running = ahead[url] { return await running.value }
         guard let art = await make(url) else { return nil }
+        keep(art, for: url)
+        return art
+    }
+
+    private static var ahead: [URL: Task<Art?, Never>] = [:]
+
+    /// Gets covers ready before they are needed. Unlike `load`, this goes on when the view that asked is gone.
+    static func prepare(_ tracks: [Track]) {
+        for track in tracks {
+            // The full player shows the big one, the small player the small one.
+            for url in Set([address(track.artworkURL, small: false), address(track.artworkURL, small: true)].compactMap { $0 }) where cached(url) == nil && ahead[url] == nil {
+                ahead[url] = Task {
+                    let art = await make(url)
+                    if let art { keep(art, for: url) }
+                    ahead[url] = nil
+                    return art
+                }
+            }
+        }
+    }
+
+    private static func keep(_ art: Art, for url: URL) {
         let size = art.image.size
         cache.setObject(art, forKey: url as NSURL, cost: Int(size.width * size.height * 4))
-        return art
     }
 
     /// Runs off the main thread, so scrolling stays smooth while covers come in.
@@ -78,7 +100,8 @@ struct ArtView: View {
         Color.clear
             .aspectRatio(1, contentMode: .fit)
             .overlay {
-                if let image = (ArtStore.cached(url) ?? art)?.image {
+                // The small copy stands in while the big one loads.
+                if let image = (ArtStore.cached(url) ?? art ?? ArtStore.cached(ArtStore.address(track?.artworkURL, small: true)))?.image {
                     Image(uiImage: image).resizable().scaledToFill()
                 } else {
                     let color = ArtStore.fallbackColor(track)
@@ -106,8 +129,11 @@ struct ArtBackdrop: View {
         LinearGradient(colors: [color ?? ArtStore.fallbackColor(track), .black], startPoint: .top, endPoint: reach)
             .background(.black)
             .ignoresSafeArea()
-            .animation(.easeInOut(duration: 0.6), value: track?.id)
-            .task(id: track?.id) { color = await ArtStore.load(track?.artworkURL)?.color }
+            // The color can come in later than the song, and blends over either way.
+            .animation(.easeInOut(duration: 0.6), value: color)
+            .task(id: track?.artworkURL ?? track.map { URL(string: "none:\($0.id)")! }) {
+                color = await ArtStore.load(track?.artworkURL)?.color ?? ArtStore.fallbackColor(track)
+            }
     }
 }
 

@@ -1,11 +1,25 @@
 import MusicCore
 import SwiftUI
 
+/// How far the songs are pulled to the side. On its own, so a swipe moves only the covers and names and redraws nothing else.
+@MainActor @Observable
+final class Swipe {
+    var x: CGFloat = 0
+    /// One movement for swipes, buttons and songs that end by themselves.
+    static let slide = Animation.smooth(duration: 0.4)
+}
+
+private struct Slide: ViewModifier {
+    let swipe: Swipe
+    let place: CGFloat
+    func body(content: Content) -> some View { content.offset(x: place + swipe.x) }
+}
+
 /// The previous, current and next song side by side. Each keeps its identity when the song changes, so the next one
 /// slides into place from wherever the finger left it, and does the same when a button or the music itself moves on.
 struct SongPager<Page: View>: View {
     @Environment(Player.self) private var player
-    let swipe: CGFloat
+    let swipe: Swipe
     /// How far apart the songs are.
     let width: CGFloat
     var alignment = Alignment.center
@@ -25,13 +39,15 @@ struct SongPager<Page: View>: View {
         ZStack(alignment: alignment) {
             ForEach(items) { item in
                 page(item.track, item.place == 0)
-                    .offset(x: CGFloat(item.place) * width + swipe)
+                    .modifier(Slide(swipe: swipe, place: CGFloat(item.place) * width))
                     .accessibilityHidden(item.place != 0)
                     .allowsHitTesting(item.place == 0)
                     .transition(.opacity)
             }
         }
-        .animation(.snappy(duration: 0.38), value: player.current?.id)
+        .animation(Swipe.slide, value: player.current?.id)
+        // The covers after these are fetched now, so they are there before the next swipe.
+        .task(id: player.current?.id) { ArtStore.prepare(player.nearby) }
     }
 }
 
@@ -39,7 +55,7 @@ struct SongPager<Page: View>: View {
 /// and letting go before that puts everything back.
 struct SongSwipe: ViewModifier {
     @Environment(Player.self) private var player
-    @Binding var swipe: CGFloat
+    let swipe: Swipe
     let width: CGFloat
     @State private var isSideways: Bool?
     @State private var willChange = false
@@ -55,15 +71,15 @@ struct SongSwipe: ViewModifier {
                     if isSideways == nil { isSideways = abs(drag.translation.width) > abs(drag.translation.height) }
                     guard isSideways == true else { return }
                     let x = drag.translation.width
-                    swipe = hasSong(x) ? x : x / 4
+                    swipe.x = hasSong(x) ? x : x / 4
                     willChange = hasSong(x) && abs(x) > width * 0.28
                 }
                 .onEnded { drag in
                     let x = drag.translation.width, far = drag.predictedEndTranslation.width
                     let goes = isSideways == true && hasSong(x) && (abs(x) > width * 0.28 || (abs(far) > width * 0.6 && far * x > 0))
-                    withAnimation(.snappy(duration: 0.38)) {
+                    withAnimation(Swipe.slide) {
                         if goes { x < 0 ? player.next() : player.back() }
-                        swipe = 0
+                        swipe.x = 0
                     }
                     isSideways = nil
                     willChange = false
@@ -73,7 +89,7 @@ struct SongSwipe: ViewModifier {
                 guard !down, isSideways != nil else { return }
                 isSideways = nil
                 willChange = false
-                withAnimation(.snappy(duration: 0.3)) { swipe = 0 }
+                withAnimation(Swipe.slide) { swipe.x = 0 }
             }
             .sensoryFeedback(.impact(weight: .light), trigger: willChange) { _, now in now }
     }

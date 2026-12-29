@@ -204,15 +204,26 @@ final class Importer {
             // Songs in the library first, then the ones only heard.
             let waiting = library.unsettled.sorted { $0.inLibrary && !$1.inLibrary }
             guard !waiting.isEmpty else { return }
-            var checked = 0, moved = 0
+            var checked = 0, moved = 0, done: [Track] = [], moves: [UUID: Track] = [:]
+            // Each change to the library redraws the screens, so changes go in together.
+            @MainActor func apply() {
+                guard !done.isEmpty else { return }
+                library.settle(done, moves: moves)
+                moved += moves.count
+                done = []
+                moves = [:]
+            }
             do {
                 for start in stride(from: 0, to: waiting.count, by: 25) {
                     let group = Array(waiting[start..<min(start + 25, waiting.count)])
-                    moved += try await retrying { try await self.fixAlbums(of: group) }
+                    moves.merge(try await retrying { try await self.ownAlbums(for: group) }) { _, new in new }
+                    done += group
                     checked += group.count
+                    if done.count >= 200 { apply() }
                     try await Task.sleep(for: .milliseconds(250))
                 }
             } catch { DiagnosticLog.note("albums: \(DiagnosticLog.describe(error))") }
+            apply()
             DiagnosticLog.note("albums: \(checked) of \(waiting.count) checked, \(moved) moved to the artist's own")
         }
     }
@@ -220,16 +231,15 @@ final class Importer {
     /// Does the same for one song right away, for the one on screen.
     func fixAlbum(of track: Track) async {
         guard library.isUnsettled(track), AppleMusic.isAllowed else { return }
-        _ = try? await fixAlbums(of: [track])
+        if let moves = try? await ownAlbums(for: [track]) { library.settle([track], moves: moves) }
     }
 
-    private func fixAlbums(of tracks: [Track]) async throws -> Int {
+    private func ownAlbums(for tracks: [Track]) async throws -> [UUID: Track] {
         // The import remembers which album each song was on.
         let found = try await AppleMusic.ownAlbums(for: tracks.compactMap { track in track.appleID.map { (appleID: $0, album: library.importedAlbum(of: track.id)) } })
         var moves: [UUID: Track] = [:]
         for track in tracks { moves[track.id] = track.appleID.flatMap { found[$0] } }
-        library.settle(tracks, moves: moves)
-        return moves.count
+        return moves
     }
 
     private func findGroup(_ group: [SongReference]) async throws -> [(SongReference, Track?)] {

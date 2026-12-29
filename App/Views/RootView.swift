@@ -70,7 +70,7 @@ struct MiniPlayer: View {
     @Environment(Player.self) private var player
     @Environment(AudioOutput.self) private var output
     let open: () -> Void
-    @State private var swipe: CGFloat = 0
+    @State private var swipe = Swipe()
 
     @ViewBuilder private var songs: some View {
         if player.current == nil {
@@ -122,7 +122,7 @@ struct MiniPlayer: View {
             if player.current != nil { ProgressLine().padding(.horizontal, 22).padding(.bottom, 3) }
         }
         // Swiping the bar changes songs, so it works with one thumb.
-        .modifier(SongSwipe(swipe: $swipe, width: 280))
+        .modifier(SongSwipe(swipe: swipe, width: 280))
         .sensoryFeedback(.impact(weight: .light), trigger: player.current?.id)
         .disabled(player.current == nil)
     }

@@ -18,6 +18,8 @@ final class Library {
 
     private var saved = Saved()
     private(set) var byID: [UUID: Track] = [:]
+    /// Apart from the rest, so noting a play doesn't redraw every screen that shows songs or playlists.
+    private(set) var events: [PlayEvent] = []
     /// What the user plays most, worked out by `TasteStore`.
     var taste: Taste?
     /// Set when the library file exists but can't be read, so it is never overwritten.
@@ -35,6 +37,8 @@ final class Library {
             do { saved = try JSONDecoder().decode(Saved.self, from: Data(contentsOf: file)) }
             catch { loadError = error.localizedDescription }
         }
+        events = saved.events
+        saved.events = []
         // The app's folder moves with each update, so covers kept on the phone are found again by name.
         for index in saved.tracks.indices {
             if let art = saved.tracks[index].artworkURL, art.isFileURL {
@@ -64,7 +68,6 @@ final class Library {
     @ObservationIgnored private var likedCache: (lists: [Playlist], ids: Set<UUID>)?
     @ObservationIgnored private let writer = Writer()
     var playlists: [Playlist] { saved.playlists }
-    var events: [PlayEvent] { saved.events }
     /// Liked songs from Spotify belong in the one Liked Songs list. Login imports stay apart, because they must be removable.
     func joinLikedSongs() {
         guard let home = saved.playlists.firstIndex(where: { $0.isLikedSongs && $0.origin == .local }) else { return }
@@ -330,21 +333,36 @@ final class Library {
 
     // MARK: Listening
 
-    func log(_ event: PlayEvent) { saved.events.append(event); save() }
+    func log(_ event: PlayEvent) { events.append(event); save() }
 
     func block(_ track: Track) { saved.blocked.insert(track.id); save() }
-    func resetTaste() { saved.events = []; saved.blocked = []; save() }
+    func resetTaste() { events = []; saved.blocked = []; save() }
 
-    var recommender: Recommender {
-        Recommender(tracks: saved.tracks, events: saved.events, playlists: saved.playlists, blocked: saved.blocked, taste: taste)
+    /// What the recommender works from. A copy, so the work can happen away from the screen.
+    struct Listening: Sendable {
+        var tracks: [Track]
+        var events: [PlayEvent]
+        var playlists: [Playlist]
+        var blocked: Set<UUID>
+        var taste: Taste?
+
+        var recommender: Recommender { Recommender(tracks: tracks, events: events, playlists: playlists, blocked: blocked, taste: taste) }
+
+        /// Songs the user may not have yet, best fit first.
+        func ranked(_ songs: [Track], near seeds: [UUID]) -> [Track] {
+            let ids = Set(songs.map(\.id)), byID = Dictionary(songs.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
+            let all = tracks.filter { !ids.contains($0.id) }
+            return Recommender(tracks: all + songs, events: events, playlists: playlists, blocked: blocked, taste: taste)
+                .picks(.init(count: songs.count, adventure: 0.6, seeds: seeds, exclude: Set(all.map(\.id)))).compactMap { byID[$0.trackID] }
+        }
     }
 
-    /// Songs the user may not have yet, best fit first.
-    func ranked(_ songs: [Track], near seeds: [UUID]) -> [Track] {
-        let ids = Set(songs.map(\.id)), byID = Dictionary(songs.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
-        let all = saved.tracks.filter { !ids.contains($0.id) }
-        return Recommender(tracks: all + songs, events: saved.events, playlists: saved.playlists, blocked: saved.blocked, taste: taste)
-            .picks(.init(count: songs.count, adventure: 0.6, seeds: seeds, exclude: Set(all.map(\.id)))).compactMap { byID[$0.trackID] }
+    var listening: Listening { Listening(tracks: saved.tracks, events: events, playlists: saved.playlists, blocked: saved.blocked, taste: taste) }
+    var recommender: Recommender { listening.recommender }
+
+    /// A new order for these songs. Playlists play no part in it, and leaving them out makes it quick.
+    func shuffled(_ ids: [UUID]) -> [UUID] {
+        Recommender(tracks: saved.tracks, events: events, playlists: [], blocked: saved.blocked, taste: taste).shuffled(ids)
     }
 
     // MARK: Browsing
@@ -407,7 +425,7 @@ final class Library {
             score[name, default: 0] += isLiked(track.id) ? 2 : 1
             if let id = track.appleID { song[name] = id }
         }
-        for event in saved.events.suffix(3000) {
+        for event in events.suffix(3000) {
             guard let track = byID[event.trackID] else { continue }
             let name = mainArtist(track)
             score[name, default: 0] += event.skipped ? -1 : 3
@@ -429,7 +447,7 @@ final class Library {
     /// Songs played lately, newest first, each once.
     var recentTracks: [Track] {
         var seen = Set<UUID>()
-        return saved.events.suffix(300).sorted { $0.date > $1.date }.filter { !$0.skipped && seen.insert($0.trackID).inserted }
+        return events.suffix(300).sorted { $0.date > $1.date }.filter { !$0.skipped && seen.insert($0.trackID).inserted }
             .prefix(12).compactMap { byID[$0.trackID] }
     }
 
@@ -440,20 +458,22 @@ final class Library {
 
     // MARK: Saving
 
+    private var whole: Saved { var all = saved; all.events = events; return all }
+
     private func save() {
         saveTask?.cancel()
         saveTask = Task { [weak self] in
             try? await Task.sleep(for: .seconds(1))
             guard !Task.isCancelled, let self, loadError == nil else { return }
             // A big library takes a moment to write, which would make scrolling stutter if it happened here.
-            let copy = saved, target = file, writer = writer, turn = writer.nextTurn()
+            let copy = whole, target = file, writer = writer, turn = writer.nextTurn()
             await Task.detached(priority: .utility) { writer.write(copy, to: target, turn: turn) }.value
         }
     }
 
     func saveNow() {
         guard loadError == nil else { return }
-        writer.write(saved, to: file, turn: writer.nextTurn())
+        writer.write(whole, to: file, turn: writer.nextTurn())
     }
 
     /// Writes one save at a time, and never an older one over a newer one.

@@ -8,7 +8,7 @@ struct NowPlayingView: View {
     @Environment(Importer.self) private var importer
     @Environment(\.openDriveMode) private var openDriveMode
     @State private var panel = Panel.cover
-    @State private var swipe: CGFloat = 0
+    @State private var swipe = Swipe()
     /// Apple's list of who is on the song, for the popup behind its name.
     @State private var credits: (song: UUID, artists: [ArtistRef])?
     private enum Panel { case cover, lyrics, queue }
@@ -25,12 +25,13 @@ struct NowPlayingView: View {
                     let step = space.size.width + 36
                     SongPager(swipe: swipe, width: step) { song, isCurrent in
                         ArtView(track: song, size: side, radius: 20)
-                            .shadow(color: .black.opacity(0.4), radius: 30, y: 16)
+                            // Cast by a plain shape, which is much lighter to move than the shadow of a picture.
+                            .background { RoundedRectangle(cornerRadius: 20).fill(Color.black.shadow(.drop(color: .black.opacity(0.4), radius: 30, y: 16))) }
                             .scaleEffect(isCurrent && !player.isPlaying ? 0.9 : 1)
                             .animation(.spring(duration: 0.45), value: player.isPlaying)
                     }
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .modifier(SongSwipe(swipe: $swipe, width: step))
+                    .modifier(SongSwipe(swipe: swipe, width: step))
                     .onTapGesture(count: 2) { if let track, !library.isLiked(track.id) { library.toggleLike(track) } }
                 }
                 .frame(maxHeight: 360)

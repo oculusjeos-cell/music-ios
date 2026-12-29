@@ -13,7 +13,7 @@ public struct Recommender {
         public let reason: String
     }
 
-    public struct Request {
+    public struct Request: Sendable {
         public var count: Int
         public var now: Date
         /// 0 plays only favorites, 1 mostly songs the user has rarely heard.

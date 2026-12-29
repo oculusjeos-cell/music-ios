@@ -43,6 +43,7 @@ final class Player: NSObject {
     /// Says why smart shuffle has nothing new.
     private(set) var smartNote: String?
     @ObservationIgnored private var smartTask: Task<Void, Never>?
+    @ObservationIgnored private var pickTask: Task<Void, Never>?
     @ObservationIgnored private var smartRetry = Date.distantPast
     /// Goes up with each list played, so new songs found for an old list are dropped.
     @ObservationIgnored private var listNumber = 0
@@ -52,6 +53,9 @@ final class Player: NSObject {
     var current: MusicCore.Track? { queue.current.flatMap { library.byID[$0] } }
     var nextTrack: MusicCore.Track? { queue.upNext.first.flatMap { library.byID[$0] } }
     var previousTrack: MusicCore.Track? { queue.history.last.flatMap { library.byID[$0] } }
+
+    /// The songs a few swipes away, in both directions.
+    var nearby: [MusicCore.Track] { (queue.upNext.prefix(5) + queue.history.suffix(3)).compactMap { library.byID[$0] } }
 
     /// Told when the song changes or the music starts or stops.
     @ObservationIgnored var onChange: (() -> Void)?
@@ -113,7 +117,7 @@ final class Player: NSObject {
         play(tracks, startingAt: tracks.firstIndex { $0.id == first } ?? 0, shuffle: true, list: list)
     }
 
-    private func shuffled(_ ids: [UUID]) -> [UUID] { library.recommender.shuffled(ids) }
+    private func shuffled(_ ids: [UUID]) -> [UUID] { library.shuffled(ids) }
 
     /// The shuffle button: off, shuffle, smart shuffle.
     func nextShuffleMode() {
@@ -160,21 +164,30 @@ final class Player: NSObject {
         }
     }
 
+    /// Comparing finds with the whole library takes a moment, so it happens away from the screen.
     private func newSongs(near ids: [UUID]) async -> [UUID] {
-        var artists = Set<String>()
-        // Different songs each time, so the finds differ too.
-        let seeds = shuffled(ids).compactMap { library.byID[$0] }
-            .filter { $0.appleID != nil && artists.insert(Recommender.mainArtist($0.artist)).inserted }.prefix(8)
-        let found = await AppleMusic.discover(near: Array(seeds), withOwnSongs: true)
-        let heard = Set(library.events.map(\.trackID))
-        let strangers = library.allTracks.filter { !$0.inLibrary }
-        let known = Dictionary(strangers.compactMap { track in track.appleID.map { ($0, track) } }, uniquingKeysWith: { a, _ in a })
-        let fresh = Suggestions.fresh(found, library: library.tracks, heard: strangers.filter { heard.contains($0.id) })
-            .map { track in track.appleID.flatMap { known[$0] } ?? track }
-        let owned = Set(library.tracks.map { Recommender.mainArtist($0.artist) })
-        return Suggestions.choose(from: library.ranked(fresh, near: seeds.map(\.id)), knownArtists: owned, count: 10).map { track in
+        let listening = library.listening
+        let seeds = await Task.detached(priority: .utility) {
+            var artists = Set<String>()
+            let byID = Dictionary(listening.tracks.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
+            // Different songs each time, so the finds differ too.
+            return Array(listening.recommender.shuffled(ids).compactMap { byID[$0] }
+                .filter { $0.appleID != nil && artists.insert(Recommender.mainArtist($0.artist)).inserted }.prefix(8))
+        }.value
+        let found = await AppleMusic.discover(near: seeds, withOwnSongs: true)
+        let now = library.listening
+        let chosen = await Task.detached(priority: .utility) {
+            let heard = Set(now.events.map(\.trackID)), own = now.tracks.filter(\.inLibrary), strangers = now.tracks.filter { !$0.inLibrary }
+            let known = Dictionary(strangers.compactMap { track in track.appleID.map { ($0, track) } }, uniquingKeysWith: { a, _ in a })
+            let fresh = Suggestions.fresh(found, library: own, heard: strangers.filter { heard.contains($0.id) })
+                .map { track in track.appleID.flatMap { known[$0] } ?? track }
+            let artists = Set(own.map { Recommender.mainArtist($0.artist) })
+            return Suggestions.choose(from: now.ranked(fresh, near: seeds.map(\.id)), knownArtists: artists, count: 10)
+                .map { (track: $0, isFamiliar: artists.contains(Recommender.mainArtist($0.artist))) }
+        }.value
+        return chosen.map { track, isFamiliar in
             let kept = library.add(track)
-            reasons[kept.id] = owned.contains(Recommender.mainArtist(track.artist)) ? "New song, by an artist you have" : "New artist for you"
+            reasons[kept.id] = isFamiliar ? "New song, by an artist you have" : "New artist for you"
             return kept.id
         }
     }
@@ -195,13 +208,30 @@ final class Player: NSObject {
     }
 
     func next() {
+        noteHoldUp(since: Date())
         resumeAt = nil
         logListen(skipped: true)
-        topUp()
+        if queue.upNext.isEmpty { topUp() }
         let held = neighbor(1)
         queue.advance { self.shuffled($0) }
         if let held, held == queue.current { moveApple(to: held, forward: true) } else { load() }
-        fillSmart()
+        afterSlide { $0.topUp(); $0.fillSmart() }
+    }
+
+    /// Notes how long the screen was held up by a skip, if it was long enough to see.
+    private func noteHoldUp(since start: Date) {
+        DispatchQueue.main.async {
+            let held = Date().timeIntervalSince(start)
+            if held > 0.05 { DiagnosticLog.note("skip held the screen for \(Int(held * 1000)) ms") }
+        }
+    }
+
+    /// Runs once the covers have come to rest, so nothing gets in the way of the slide.
+    private func afterSlide(_ work: @escaping @MainActor (Player) -> Void) {
+        Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(600))
+            if let self { work(self) }
+        }
     }
 
     func previous() {
@@ -211,6 +241,7 @@ final class Player: NSObject {
     /// Always goes to the song before, also late in a song.
     func back() {
         guard !queue.history.isEmpty else { return }
+        noteHoldUp(since: Date())
         resumeAt = nil
         logListen(skipped: true)
         let held = neighbor(-1)
@@ -244,7 +275,7 @@ final class Player: NSObject {
                 if queue.current == track { load() }
             }
         }
-        refreshAppleQueue()
+        afterSlide { $0.refreshAppleQueue() }
     }
 
     func seek(to seconds: TimeInterval) {
@@ -329,12 +360,29 @@ final class Player: NSObject {
         fillSmart()
     }
 
+    /// Lines up picks before the list runs out. Choosing takes a moment, so it happens away from the screen,
+    /// except when there is nothing left to play.
     private func topUp() {
-        guard autoplay, queue.repeatMode == .off, queue.upNext.count < 3, let current else { return }
-        let picks = library.recommender.picks(.init(count: 15, adventure: adventure, seeds: [current.id],
-                                                    exclude: Set(queue.history.suffix(50) + queue.upNext + [current.id])))
-        for pick in picks { reasons[pick.trackID] = pick.reason }
-        queue.extend(with: picks.map(\.trackID))
+        guard autoplay, queue.repeatMode == .off, queue.upNext.count < 6, let current else { return }
+        let request = Recommender.Request(count: 15, adventure: adventure, seeds: [current.id], exclude: Set(queue.history.suffix(50) + queue.upNext + [current.id]))
+        let listening = library.listening
+        if queue.upNext.isEmpty { extend(with: listening.recommender.picks(request)); return }
+        guard pickTask == nil else { return }
+        let number = listNumber
+        pickTask = Task {
+            let picks = await Task.detached(priority: .userInitiated) { listening.recommender.picks(request) }.value
+            pickTask = nil
+            guard number == listNumber, autoplay, queue.repeatMode == .off, queue.upNext.count < 6 else { return }
+            extend(with: picks)
+            refreshAppleQueue()
+        }
+    }
+
+    private func extend(with picks: [Recommender.Pick]) {
+        let known = Set(queue.upNext + [queue.current].compactMap { $0 })
+        let new = picks.filter { !known.contains($0.trackID) }
+        for pick in new { reasons[pick.trackID] = pick.reason }
+        queue.extend(with: new.map(\.trackID))
     }
 
     private func logListen(skipped: Bool, heardAll: Bool = false) {
@@ -342,7 +390,8 @@ final class Player: NSObject {
         let heard = heardAll ? 1 : (current.duration > 0 ? time / current.duration : 0)
         startedAt = .distantPast
         guard heardAll || time > 1 else { return }
-        library.log(PlayEvent(trackID: current.id, date: Date(), heard: heard, skipped: skipped && heard < 0.85))
+        let event = PlayEvent(trackID: current.id, date: Date(), heard: heard, skipped: skipped && heard < 0.85)
+        afterSlide { $0.library.log(event) }
     }
 
     private func load() {

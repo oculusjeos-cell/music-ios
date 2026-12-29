@@ -36,9 +36,9 @@ struct HomeView: View {
         .toolbar { NavigationLink(value: Navigator.Route.settings) { Label("Settings", systemImage: "gearshape") } }
         .sheet(isPresented: $showsImport) { NavigationStack { ImportView() } }
         .sheet(isPresented: $showsSources) { NavigationStack { TasteSourcesView() } }
-        .task(id: taste.profile.lifetime.plays + taste.profile.month.songs.count) { refresh() }
-        .task(id: library.tracks.count) { refresh(); await findNew() }
-        .refreshable { refresh(); await releases.refresh(from: library, now: true); await findNew() }
+        .task(id: taste.profile.lifetime.plays + taste.profile.month.songs.count) { await refresh() }
+        .task(id: library.tracks.count) { await refresh(); await findNew() }
+        .refreshable { await refresh(); await releases.refresh(from: library, now: true); await findNew() }
     }
 
     private var welcome: some View {
@@ -68,7 +68,7 @@ struct HomeView: View {
                 .accessibilityIdentifier("playMix")
             }
             VStack(spacing: 4) {
-                Slider(value: adventure, in: 0...1) { Text("How adventurous") } onEditingChanged: { if !$0 { refresh() } }
+                Slider(value: adventure, in: 0...1) { Text("How adventurous") } onEditingChanged: { if !$0 { Task { await refresh() } } }
                     .tint(.white)
                 HStack { Text("Favorites"); Spacer(); Text("Surprise me") }.font(.caption.weight(.medium)).foregroundStyle(.white.opacity(0.8))
             }
@@ -190,21 +190,30 @@ struct HomeView: View {
         }
     }
 
-    private func refresh() {
-        // Favorites the user never saved are no strangers, so they may show up here but not under "New to you".
-        let played = Set((library.taste?.songs ?? [:]).keys)
-        let new = Set(library.allTracks.filter { !$0.inLibrary }.map(\.id)).subtracting(played)
-        picks = library.recommender.picks(.init(count: 8, adventure: player.adventure, exclude: new))
-        fresh = library.recommender.picks(.init(count: 8, adventure: 1, exclude: Set(library.tracks.map(\.id)).union(played)))
+    private func refresh() async {
+        let listening = library.listening, adventure = player.adventure
+        let found = await Task.detached(priority: .userInitiated) {
+            // Favorites the user never saved are no strangers, so they may show up here but not under "New to you".
+            let played = Set((listening.taste?.songs ?? [:]).keys), recommender = listening.recommender
+            let new = Set(listening.tracks.filter { !$0.inLibrary }.map(\.id)).subtracting(played)
+            let own = Set(listening.tracks.filter(\.inLibrary).map(\.id))
+            return (recommender.picks(.init(count: 8, adventure: adventure, exclude: new)),
+                    recommender.picks(.init(count: 8, adventure: 1, exclude: own.union(played))))
+        }.value
+        guard !Task.isCancelled else { return }
+        (picks, fresh) = found
     }
 
     private func findNew() async {
         guard !ProcessInfo.processInfo.arguments.contains("-uitest"), !library.tracks.isEmpty else { return }
-        let base = library.recommender.picks(.init(count: 10, adventure: 0.2)).compactMap { library.byID[$0.trackID] }
-        let matcher = SongMatcher(tracks: library.tracks)
-        for track in await AppleMusic.discover(near: base) where matcher.match(SongReference(title: track.title, artist: track.artist)) == nil {
-            library.add(track)
-        }
-        refresh()
+        let listening = library.listening
+        let base = await Task.detached(priority: .utility) { listening.recommender.picks(.init(count: 10, adventure: 0.2)) }.value.compactMap { library.byID[$0.trackID] }
+        let found = await AppleMusic.discover(near: base)
+        let new = await Task.detached(priority: .utility) {
+            let matcher = SongMatcher(tracks: listening.tracks.filter(\.inLibrary))
+            return found.filter { matcher.match(SongReference(title: $0.title, artist: $0.artist)) == nil }
+        }.value
+        for track in new { library.add(track) }
+        await refresh()
     }
 }
