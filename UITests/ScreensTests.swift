@@ -91,9 +91,10 @@ final class ScreensTests: XCTestCase {
         let name = app.descendants(matching: .any).matching(identifier: "songTitle").firstMatch
         sleep(1)
         name.tap()
-        // Home behind the player names the same artist, so the menu's own words are part of the search.
-        let guest = app.buttons.matching(NSPredicate(format: "label CONTAINS 'Go to artist' AND label CONTAINS 'Kaito Reyes'")).firstMatch
-        XCTAssertTrue(guest.waitForExistence(timeout: 5))
+        // Menu buttons only answer to their first line. The guest is the last artist.
+        let artists = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Go to artist'"))
+        XCTAssertTrue(artists.firstMatch.waitForExistence(timeout: 5))
+        let guest = artists.element(boundBy: artists.count - 1)
         XCTAssertTrue(labeled("Go to album", in: app).exists)
         snap("15-popup")
         guest.tap()
