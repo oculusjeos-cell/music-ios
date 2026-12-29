@@ -64,7 +64,6 @@ final class Player: NSObject {
             .sink { [weak self] _ in MainActor.assumeIsolated { self?.syncWithApple() } }
         NotificationCenter.default.addObserver(self, selector: #selector(interrupted), name: AVAudioSession.interruptionNotification, object: nil)
         NotificationCenter.default.addObserver(self, selector: #selector(routeChanged), name: AVAudioSession.routeChangeNotification, object: nil)
-        setUpRemote()
     }
 
     // MARK: Controls
@@ -249,13 +248,14 @@ final class Player: NSObject {
         time = resumeAt ?? 0
         startedAt = Date()
         liveQuality = nil
-        guard let track = current else { apple.stop(); isPlaying = false; isLoading = false; updateNowPlaying(); return }
+        guard let track = current else { apple.stop(); isPlaying = false; isLoading = false; ownsRemote = false; return }
         if let url = library.url(for: track) {
             apple.stop()
             playFile(track, url)
             if let resumeAt { filePlayer?.currentTime = resumeAt }
             resumeAt = nil
         } else {
+            ownsRemote = false
             isLoading = true
             loadTask = Task { await playApple() }
         }
@@ -282,6 +282,7 @@ final class Player: NSObject {
             player.delegate = self
             player.play()
             filePlayer = player
+            ownsRemote = true
             isPlaying = true
             isLoading = false
             liveQuality = track.quality.map { quality in
@@ -426,6 +427,7 @@ final class Player: NSObject {
 
         if let playing, playing != queue.current {
             moved(to: playing)
+            DiagnosticLog.note("song changed, \(apple.queue.currentEntry?.title.isEmpty == false ? "has" : "has NO") name")
             refreshAppleQueue()
         } else if appleHasPlayed, queue.current == appleBatch.last?.track, status == .stopped || (status == .paused && nearEnd && apple.playbackTime < 1) {
             // Apple's batch ran out, so the next song is a file or a new batch.
@@ -468,6 +470,15 @@ final class Player: NSObject {
 
     // MARK: Lock screen (own files only, Apple's player shows its own)
 
+    /// Whether the lock screen and the car take the song and their buttons from this app. Off while Apple's player plays:
+    /// it shows its own songs, and next to it this app would look like a second player that has no song name.
+    @ObservationIgnored private var ownsRemote = false {
+        didSet {
+            guard ownsRemote != oldValue else { return }
+            if ownsRemote { setUpRemote() } else { giveUpRemote() }
+        }
+    }
+
     private func setUpRemote() {
         let remote = MPRemoteCommandCenter.shared()
         func on(_ command: MPRemoteCommand, _ action: @escaping @MainActor (Player) -> Void) {
@@ -490,8 +501,15 @@ final class Player: NSObject {
         }
     }
 
+    private func giveUpRemote() {
+        let remote = MPRemoteCommandCenter.shared()
+        for command in [remote.playCommand, remote.pauseCommand, remote.togglePlayPauseCommand, remote.nextTrackCommand,
+                        remote.previousTrackCommand, remote.changePlaybackPositionCommand] { command.removeTarget(nil) }
+        MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
+    }
+
     private func updateNowPlaying() {
-        guard let filePlayer, let track = current else { MPNowPlayingInfoCenter.default().nowPlayingInfo = nil; return }
+        guard let filePlayer, let track = current else { return }
         MPNowPlayingInfoCenter.default().nowPlayingInfo = [
             MPMediaItemPropertyTitle: track.title,
             MPMediaItemPropertyArtist: track.artist,
