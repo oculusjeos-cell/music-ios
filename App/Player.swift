@@ -36,6 +36,12 @@ final class Player: NSObject {
         didSet { UserDefaults.standard.set(crossfade, forKey: "crossfade"); setTransition() }
     }
 
+    /// When songs play through Apple's Music app. A car reads song names from there, and not from the player inside this app.
+    enum CarMode: String, CaseIterable { case auto, always, never }
+    var carMode = UserDefaults.standard.string(forKey: "carMode").flatMap(CarMode.init) ?? .auto {
+        didSet { UserDefaults.standard.set(carMode.rawValue, forKey: "carMode"); musicAppFailedUntil = .distantPast; handOverToCar() }
+    }
+
     enum ShuffleMode { case off, on, smart }
     var shuffleMode: ShuffleMode { !queue.isShuffled ? .off : isSmart ? .smart : .on }
     /// Whether shuffle mixes in songs the user doesn't have.
@@ -64,7 +70,20 @@ final class Player: NSObject {
     @ObservationIgnored private var resumeAt: TimeInterval?
 
     @ObservationIgnored private let library: Library
-    @ObservationIgnored private let apple = ApplicationMusicPlayer.shared
+    @ObservationIgnored private let inApp = ApplicationMusicPlayer.shared
+    /// Apple's Music app, while it plays our songs so that a car can read them.
+    @ObservationIgnored private var musicApp: SystemMusicPlayer?
+    /// The one of Apple's players that is in use.
+    private var apple: MusicKit.MusicPlayer { musicApp ?? inApp }
+    private var appleEntry: MusicKit.MusicPlayer.Queue.Entry? {
+        if let musicApp { return musicApp.queue.currentEntry }
+        return inApp.queue.currentEntry
+    }
+    /// The Music app holds an older order than ours. Its list can only be added to, so the next song change puts it right.
+    @ObservationIgnored private var isBehind = false
+    @ObservationIgnored private var isHandingOver = false
+    /// The Music app didn't take the songs, so the app's own player is used until then.
+    @ObservationIgnored private var musicAppFailedUntil = Date.distantPast
     @ObservationIgnored private var filePlayer: AVAudioPlayer?
     /// Songs in Apple's queue right now.
     @ObservationIgnored private var appleBatch = PlayerLedger()
@@ -85,11 +104,16 @@ final class Player: NSObject {
     init(library: Library) {
         self.library = library
         super.init()
-        watch = apple.state.objectWillChange.merge(with: apple.queue.objectWillChange)
-            .receive(on: DispatchQueue.main)
-            .sink { [weak self] _ in MainActor.assumeIsolated { self?.syncWithApple() } }
+        watchApple()
         NotificationCenter.default.addObserver(self, selector: #selector(interrupted), name: AVAudioSession.interruptionNotification, object: nil)
         NotificationCenter.default.addObserver(self, selector: #selector(routeChanged), name: AVAudioSession.routeChangeNotification, object: nil)
+    }
+
+    private func watchApple() {
+        let queue = musicApp?.queue.objectWillChange ?? inApp.queue.objectWillChange
+        watch = apple.state.objectWillChange.merge(with: queue)
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] _ in MainActor.assumeIsolated { self?.syncWithApple() } }
     }
 
     // MARK: Controls
@@ -202,6 +226,10 @@ final class Player: NSObject {
             load()
         } else if isPlaying {
             apple.pause()
+        } else if wantsMusicApp != (musicApp != nil) {
+            // The car came or went while the music was paused.
+            resumeAt = apple.playbackTime
+            load()
         } else {
             Task { do { try await apple.play() } catch { fail(error) } }
         }
@@ -403,6 +431,7 @@ final class Player: NSObject {
         filePlayer?.stop()
         filePlayer = nil
         appleBatch = .init()
+        isBehind = false
         appleHasPlayed = false
         ticker?.invalidate()
         time = resumeAt ?? 0
@@ -474,10 +503,39 @@ final class Player: NSObject {
         return Array(ids.compactMap { library.byID[$0] }.prefix { $0.localFile == nil && $0.isOnAppleMusic })
     }
 
-    /// Starts the current song by itself, which is quick. The songs after it follow while it plays.
-    private func setTransition() { apple.transition = crossfade > 0 ? .crossfade(duration: crossfade) : .none }
+    private func setTransition() { inApp.transition = crossfade > 0 ? .crossfade(duration: crossfade) : .none }
 
+    private var wantsMusicApp: Bool {
+        guard Date() > musicAppFailedUntil, !ProcessInfo.processInfo.arguments.contains("-uitest") else { return false }
+        switch carMode {
+        case .always: return true
+        case .never: return false
+        case .auto: return AVAudioSession.sharedInstance().currentRoute.outputs.contains { [.usbAudio, .carAudio].contains($0.portType) }
+        }
+    }
+
+    /// Moves a playing song over to the Music app, at the same second, when the phone is plugged into a car.
+    private func handOverToCar() {
+        guard filePlayer == nil, !isLoading, isPlaying, !appleBatch.isEmpty, musicApp == nil, wantsMusicApp else { return }
+        DiagnosticLog.note("car: moving the song to the Music app")
+        isHandingOver = true
+        resumeAt = apple.playbackTime
+        load()
+    }
+
+    /// Picks the player for the next song and silences the other one.
+    private func choosePlayer() {
+        let wanted = wantsMusicApp
+        guard wanted != (musicApp != nil) else { return }
+        if wanted { inApp.stop(); musicApp = .shared } else { musicApp?.pause(); musicApp = nil }
+        DiagnosticLog.note("playing through \(wanted ? "the Music app" : "the player in the app")")
+        watchApple()
+    }
+
+    /// Starts the current song with the songs after it that are looked up already. The others follow while it plays.
     private func playApple() async {
+        let isHandover = isHandingOver
+        isHandingOver = false
         topUp()
         guard let wanted = current else { return }
         do {
@@ -490,9 +548,18 @@ final class Player: NSObject {
             let entries = ([song] + ahead.map(\.song)).map { MusicKit.MusicPlayer.Queue.Entry($0) }
             DiagnosticLog.note("starting with \(entries.count) songs")
             appleBatch = PlayerLedger(zip(entries, [(track: wanted.id, song: song)] + ahead).map { (Self.describe($0, as: $1.song), $1.track) })
-            // Apple's player takes the fade over only together with a new queue.
-            setTransition()
-            apple.queue = ApplicationMusicPlayer.Queue(entries, startingAt: entries[0])
+            // The song went on while the others were looked up.
+            if isHandover, apple.playbackTime > 0 { resumeAt = apple.playbackTime }
+            choosePlayer()
+            // The Music app keeps its own shuffle, which would mix a new list right away.
+            apple.state.shuffleMode = .off
+            if let musicApp {
+                musicApp.queue = MusicKit.MusicPlayer.Queue(entries, startingAt: entries[0])
+            } else {
+                // Apple's player takes the fade over only together with a new queue.
+                setTransition()
+                inApp.queue = ApplicationMusicPlayer.Queue(entries, startingAt: entries[0])
+            }
             apple.state.repeatMode = queue.repeatMode == .one ? .one : MusicKit.MusicPlayer.RepeatMode.none
             apple.state.shuffleMode = .off
             try await apple.play()
@@ -503,8 +570,16 @@ final class Player: NSObject {
             expected = (wanted.id, Date(timeIntervalSinceNow: 4))
             syncWithApple()
             refreshAppleQueue()
+            // The car may have been plugged in meanwhile.
+            handOverToCar()
         } catch {
             guard !Task.isCancelled else { return }
+            if musicApp != nil {
+                DiagnosticLog.failed("playing through the Music app", error)
+                musicAppFailedUntil = Date(timeIntervalSinceNow: 600)
+                load()
+                return
+            }
             appleBatch = .init()
             isLoading = false
             isPlaying = false
@@ -573,20 +648,44 @@ final class Player: NSObject {
             // Songs Apple can't play are left out. Ours passes over them when Apple's player moves on.
             try? await lookUp(appleRun())
             guard !Task.isCancelled, !isLoading, filePlayer == nil, let current = queue.current,
-                  let playing = apple.queue.currentEntry, trackID(of: playing) == current,
-                  let index = apple.queue.entries.firstIndex(where: { $0.id == playing.id }) else { return }
+                  let playing = appleEntry, trackID(of: playing) == current else { return }
+            if let musicApp { await addToMusicApp(musicApp, after: current); return }
+            guard let index = inApp.queue.entries.firstIndex(where: { $0.id == playing.id }) else { return }
             let wanted = appleRun().dropFirst().compactMap { track in song(for: track).map { (track: track.id, song: $0) } }
-            let first = apple.queue.entries.index(after: index)
-            let existing = apple.queue.entries[first...].map { trackID(of: $0) }
+            let first = inApp.queue.entries.index(after: index)
+            let existing = inApp.queue.entries[first...].map { trackID(of: $0) }
             guard let kept = QueueDiff.keep(existing: existing, wanted: wanted.map { Optional($0.track) }) else { return }
             let added = wanted.dropFirst(kept).map { (track: $0.track, song: $0.song, entry: MusicKit.MusicPlayer.Queue.Entry($0.song)) }
-            let start = apple.queue.entries.index(first, offsetBy: kept)
-            apple.queue.entries.replaceSubrange(start..<apple.queue.entries.endIndex, with: added.map(\.entry))
-            appleBatch.update(to: apple.queue.entries.map { Self.describe($0) },
+            let start = inApp.queue.entries.index(first, offsetBy: kept)
+            inApp.queue.entries.replaceSubrange(start..<inApp.queue.entries.endIndex, with: added.map(\.entry))
+            appleBatch.update(to: inApp.queue.entries.map { Self.describe($0) },
                               added: added.map { (Self.describe($0.entry, as: $0.song), $0.track) }, current: current)
             // A car reads the names of coming songs from here.
-            let unnamed = apple.queue.entries.count { $0.title.isEmpty }
-            DiagnosticLog.note("queue changed, \(apple.queue.entries.count) songs, \(unnamed) without a name")
+            let unnamed = inApp.queue.entries.count { $0.title.isEmpty }
+            DiagnosticLog.note("queue changed, \(inApp.queue.entries.count) songs, \(unnamed) without a name")
+        }
+    }
+
+    /// The Music app's list can't be read or reordered, only added to. Any other change waits for the next song.
+    private func addToMusicApp(_ player: SystemMusicPlayer, after current: UUID) async {
+        guard let index = appleBatch.held.lastIndex(where: { $0.track == current }) else { return }
+        let wanted = appleRun().dropFirst().filter { song(for: $0) != nil }.map(\.id)
+        let change = QueueDiff.addition(existing: appleBatch.held[(index + 1)...].map(\.track), wanted: wanted)
+        isBehind = change == .rebuild
+        guard case .add(let count, let atEnd) = change else { return }
+        let added = (atEnd ? wanted.suffix(count) : wanted.prefix(count)).compactMap { id in
+            library.byID[id].flatMap(song(for:)).map { (track: id, song: $0, entry: MusicKit.MusicPlayer.Queue.Entry($0)) }
+        }
+        // Known before they are handed over, because the song can change meanwhile.
+        var held = appleBatch.held
+        held.insert(contentsOf: added.map { (Self.describe($0.entry, as: $0.song), $0.track) }, at: atEnd ? held.count : index + 1)
+        appleBatch = PlayerLedger(held)
+        do {
+            try await player.queue.insert(added.map(\.entry), position: atEnd ? .tail : .afterCurrentEntry)
+            DiagnosticLog.note("Music app: \(count) songs added \(atEnd ? "at the end" : "next")")
+        } catch {
+            isBehind = true
+            DiagnosticLog.note("Music app: adding songs: \(DiagnosticLog.describe(error))")
         }
     }
 
@@ -606,7 +705,7 @@ final class Player: NSObject {
 
     /// The song Apple is playing. If it isn't one we lined up, the library is searched for it, so the screen never keeps an old song.
     private func playingNow() -> UUID? {
-        guard let entry = apple.queue.currentEntry else { return nil }
+        guard let entry = appleEntry else { return nil }
         if let track = trackID(of: entry) { unplaced = nil; return track }
         guard unplaced != entry.id else { return nil }
         unplaced = entry.id
@@ -620,10 +719,14 @@ final class Player: NSObject {
     /// Notes for a report whether the screen and Apple's player agree. Names no song.
     func noteState() {
         guard filePlayer == nil, !appleBatch.isEmpty else { DiagnosticLog.note("player: nothing from Apple Music"); return }
-        guard let entry = apple.queue.currentEntry else { DiagnosticLog.note("player: Apple has no current song"); return }
+        guard let entry = appleEntry else { DiagnosticLog.note("player: Apple has no current song"); return }
         let about = Self.describe(entry), shown = queue.current
-        let index = apple.queue.entries.firstIndex { $0.id == entry.id }.map { apple.queue.entries.distance(from: apple.queue.entries.startIndex, to: $0) }
-        DiagnosticLog.note("player: shown song \(trackID(of: entry) == shown ? "is" : "is NOT") Apple's, same name \(about.title == current?.title), entry \(index ?? -1) of \(apple.queue.entries.count), \(appleBatch.held.count) known")
+        if musicApp != nil {
+            DiagnosticLog.note("player: Music app, shown song \(trackID(of: entry) == shown ? "is" : "is NOT") Apple's, same name \(about.title == current?.title), \(appleBatch.held.count) known, behind \(isBehind)")
+            return
+        }
+        let index = inApp.queue.entries.firstIndex { $0.id == entry.id }.map { inApp.queue.entries.distance(from: inApp.queue.entries.startIndex, to: $0) }
+        DiagnosticLog.note("player: shown song \(trackID(of: entry) == shown ? "is" : "is NOT") Apple's, same name \(about.title == current?.title), entry \(index ?? -1) of \(inApp.queue.entries.count), \(appleBatch.held.count) known")
     }
 
     private func syncWithApple() {
@@ -646,12 +749,20 @@ final class Player: NSObject {
         }
         if liveQuality != quality { liveQuality = quality }
 
+        if isBehind, let playing, playing != queue.current, playing != queue.upNext.first, playing == neighbor(1), !queue.upNext.isEmpty {
+            // The Music app went on in its old order. The song that belongs here starts instead.
+            logListen(skipped: true)
+            step()
+            return
+        }
+        // Past the end of our list, the Music app goes on with songs of its own.
+        let ranOut = musicApp != nil && playing == nil && appleEntry != nil && queue.current == appleBatch.held.last?.track
         if let playing, playing != queue.current {
             moved(to: playing)
-            DiagnosticLog.note("song changed, \(apple.queue.currentEntry?.title.isEmpty == false ? "has" : "has NO") name")
+            DiagnosticLog.note("song changed, \(appleEntry?.title.isEmpty == false ? "has" : "has NO") name")
             refreshAppleQueue()
             fillSmart()
-        } else if appleHasPlayed, queue.current == appleBatch.held.last?.track, status == .stopped || (status == .paused && nearEnd && apple.playbackTime < 1) {
+        } else if appleHasPlayed, queue.current == appleBatch.held.last?.track, ranOut || status == .stopped || (status == .paused && nearEnd && apple.playbackTime < 1) {
             // Apple's batch ran out, so the next song is a file or a new batch.
             logListen(skipped: false, heardAll: true)
             step(ended: true)
@@ -687,7 +798,7 @@ final class Player: NSObject {
     }
 
     /// Called when the app comes back to the front.
-    func catchUp() { tick() }
+    func catchUp() { tick(); handOverToCar() }
 
     // MARK: Lock screen (own files only, Apple's player shows its own)
 
@@ -754,8 +865,13 @@ final class Player: NSObject {
 
     /// Pauses when headphones come out.
     @objc nonisolated private func routeChanged(_ note: Notification) {
-        guard (note.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt) == AVAudioSession.RouteChangeReason.oldDeviceUnavailable.rawValue else { return }
-        Task { @MainActor in if self.filePlayer != nil, self.isPlaying { self.toggle() } }
+        let isGone = (note.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt) == AVAudioSession.RouteChangeReason.oldDeviceUnavailable.rawValue
+        Task { @MainActor in
+            if isGone { if self.filePlayer != nil, self.isPlaying { self.toggle() }; return }
+            // A car needs a moment after plugging in before it listens for songs.
+            try? await Task.sleep(for: .seconds(1))
+            self.handOverToCar()
+        }
     }
 }
 

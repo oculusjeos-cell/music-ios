@@ -23,6 +23,16 @@ struct SettingsView: View {
                 Text("Each song fades into the next for this long. A change counts from the next song you pick. Songs that follow each other on an album stay unbroken.\n\nApple doesn't let apps change the equalizer or volume leveling for Apple Music songs.")
             }
             Section {
+                Picker("Play through the Music app", selection: $player.carMode) {
+                    Text("In the car").tag(Player.CarMode.auto)
+                    Text("Always").tag(Player.CarMode.always)
+                    Text("Never").tag(Player.CarMode.never)
+                }
+                .accessibilityIdentifier("carMode")
+            } header: { Text("Car screen") } footer: {
+                Text("Plugged into a car, your songs play through Apple's Music app in the background, because cars read song names from there. You still control everything here. Crossfade then follows Settings, Apps, Music.")
+            }
+            Section {
                 Button("Open Settings") { UIApplication.shared.open(URL(string: UIApplication.openSettingsURLString)!) }
             } header: { Text("Audio quality") } footer: {
                 Text("Apple Music plays at the quality set in Settings, Apps, Music, Audio Quality. Turn on Lossless there. The player shows what you're really hearing. Bluetooth headphones can't carry lossless.")

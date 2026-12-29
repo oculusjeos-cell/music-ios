@@ -346,6 +346,20 @@ final class QueueDiffTests: XCTestCase {
         XCTAssertNil(QueueDiff.keep(existing: Array(1...30), wanted: Array(1...60)))
         XCTAssertNil(QueueDiff.keep(existing: [Int](), wanted: []))
     }
+
+    func testReachesAListByAddingOnly() {
+        XCTAssertEqual(QueueDiff.addition(existing: [1, 2, 3], wanted: [1, 2, 3]), .none)
+        XCTAssertEqual(QueueDiff.addition(existing: [1, 2], wanted: [1, 2, 3, 4]), .add(2, atEnd: true))
+        XCTAssertEqual(QueueDiff.addition(existing: [], wanted: [1, 2]), .add(2, atEnd: true))
+        XCTAssertEqual(QueueDiff.addition(existing: [1, 2, 3], wanted: [9, 1, 2, 3]), .add(1, atEnd: false))
+        XCTAssertEqual(QueueDiff.addition(existing: Array(1...60), wanted: [99] + Array(1...59)), .add(1, atEnd: false))
+        XCTAssertEqual(QueueDiff.addition(existing: Array(1...60), wanted: Array(1...60)), .none)
+        XCTAssertEqual(QueueDiff.addition(existing: Array(1...61), wanted: Array(1...60)), .none)
+        XCTAssertEqual(QueueDiff.addition(existing: [1, 2, 3], wanted: [3, 1, 2]), .rebuild)
+        XCTAssertEqual(QueueDiff.addition(existing: [1, 2, 3], wanted: [1, 2]), .rebuild)
+        XCTAssertEqual(QueueDiff.addition(existing: [1, 2, 3], wanted: []), .rebuild)
+        XCTAssertEqual(QueueDiff.addition(existing: [Int](), wanted: []), .none)
+    }
 }
 
 final class LyricsTests: XCTestCase {
