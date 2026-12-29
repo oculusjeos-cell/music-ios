@@ -128,7 +128,9 @@ final class NewReleases {
         }
         try await AppleMusic.connect()
         var id = release.id
-        if let songID = release.songID {
+        if var songID = release.songID {
+            // A song matched to a compilation still opens the artist's own album.
+            if let own = try? await AppleMusic.ownAlbums(for: [(songID, nil)])[songID]?.appleID { songID = own }
             var request = MusicCatalogResourceRequest<Song>(matching: \.id, equalTo: MusicItemID(songID))
             request.properties = [.albums]
             let albums = try await request.response().items.first?.albums

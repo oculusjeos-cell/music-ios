@@ -67,7 +67,7 @@ final class Player: NSObject {
     /// The last entry that was none of our songs, so it is noted once.
     @ObservationIgnored private var unplaced: String?
     /// Apple's versions of songs, looked up ahead of time so a tap plays right away.
-    @ObservationIgnored private var songs: [UUID: (libraryID: String?, song: Song)] = [:]
+    @ObservationIgnored private var songs: [UUID: (libraryID: String?, appleID: String?, song: Song)] = [:]
     @ObservationIgnored private var fillTask: Task<Void, Never>?
     @ObservationIgnored private var skipTask: Task<Void, Never>?
     /// The song Apple's player was told to move to. Until it gets there, it still reports the old one.
@@ -482,14 +482,14 @@ final class Player: NSObject {
     }
 
     private func song(for track: MusicCore.Track) -> Song? {
-        // A song downloaded since then has a new copy, which is the one that plays offline.
-        songs[track.id].flatMap { $0.libraryID == track.libraryID ? $0.song : nil }
+        // A song downloaded since then has a new copy, which is the one that plays offline. One moved to another album has one too.
+        songs[track.id].flatMap { $0.libraryID == track.libraryID && $0.appleID == track.appleID ? $0.song : nil }
     }
 
     private func lookUp(_ tracks: [MusicCore.Track]) async throws {
         let unknown = tracks.filter { song(for: $0) == nil }
         guard !unknown.isEmpty else { return }
-        for (track, song) in try await AppleMusic.playable(unknown) { songs[track.id] = (track.libraryID, song) }
+        for (track, song) in try await AppleMusic.playable(unknown) { songs[track.id] = (track.libraryID, track.appleID, song) }
     }
 
     /// The songs from the current one on that are looked up already, up to the first that isn't.

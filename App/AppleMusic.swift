@@ -41,6 +41,9 @@ enum AppleMusic {
         return "\(reason) (\(codes.joined(separator: ", ")))"
     }
 
+    /// Whether Apple Music can be asked without a question to the user first.
+    static var isAllowed: Bool { MusicAuthorization.currentStatus == .authorized && !ProcessInfo.processInfo.arguments.contains("-uitest") }
+
     static func connect() async throws {
         // Screen tests have no Apple Music account, and the permission question would block them.
         guard !ProcessInfo.processInfo.arguments.contains("-uitest") else { throw Failure.notAllowed }
@@ -63,13 +66,60 @@ enum AppleMusic {
     }
 
     /// Finds recordings by their worldwide code. Exact, and 25 songs at a time.
-    static func find(isrcs: [String]) async throws -> [String: [MusicCore.Track]] {
+    static func find(isrcs: [String]) async throws -> [String: [SongCopy]] {
         try await connect()
-        var found: [String: [MusicCore.Track]] = [:]
-        for song in try await MusicCatalogResourceRequest<Song>(matching: \.isrc, memberOf: isrcs).response().items {
-            if let isrc = song.isrc?.uppercased() { found[isrc, default: []].append(track(from: song, inLibrary: true)) }
+        var request = MusicCatalogResourceRequest<Song>(matching: \.isrc, memberOf: isrcs)
+        request.properties = [.albums]
+        var found: [String: [SongCopy]] = [:], part = try await request.response().items
+        while true {
+            for song in part { if let isrc = song.isrc?.uppercased() { found[isrc, default: []].append(copy(from: song)) } }
+            guard part.hasNextBatch, let next = try await part.nextBatch(), !next.isEmpty else { return found }
+            part = next
         }
-        return found
+    }
+
+    /// The songs with these numbers, each with whose release it is on and its worldwide code.
+    static func copies(appleIDs: [String]) async throws -> [String: (copy: SongCopy, isrc: String?)] {
+        try await connect()
+        var request = MusicCatalogResourceRequest<Song>(matching: \.id, memberOf: appleIDs.map { MusicItemID($0) })
+        request.properties = [.albums]
+        return Dictionary(try await request.response().items.map { ($0.id.rawValue, (copy(from: $0), $0.isrc?.uppercased())) }, uniquingKeysWith: { a, _ in a })
+    }
+
+    /// Looks for the same song by name, for when the artist's own album has it under another code.
+    static func copies(named reference: SongReference) async throws -> [SongCopy] {
+        let found = try await search("\(reference.title) \(reference.artist)", limit: 15).compactMap(\.appleID)
+        return found.isEmpty ? [] : try await copies(appleIDs: found).values.map(\.copy)
+    }
+
+    /// For songs that are on a compilation: the same recording on the artist's own album. Songs that are fine, or that the
+    /// artist never released on their own, are left out.
+    static func ownAlbums(for songs: [(appleID: String, album: String?)]) async throws -> [String: MusicCore.Track] {
+        let current = try await copies(appleIDs: songs.map(\.appleID))
+        let astray = songs.filter { song in current[song.appleID].map { $0.copy.home != .own } ?? false }
+        var result: [String: MusicCore.Track] = [:]
+        // Popular songs are on dozens of compilations, so only a few are asked about at once.
+        for start in stride(from: 0, to: astray.count, by: 5) {
+            let group = astray[start..<min(start + 5, astray.count)]
+            let codes = Array(Set(group.compactMap { current[$0.appleID]?.isrc }))
+            let byCode = codes.isEmpty ? [:] : try await find(isrcs: codes)
+            for song in group {
+                guard let (now, isrc) = current[song.appleID] else { continue }
+                let reference = SongReference(title: now.track.title, artist: now.track.artist, album: song.album ?? "", duration: now.track.duration)
+                var better = SongCopy.move(now, among: isrc.flatMap { byCode[$0] } ?? [], for: reference)
+                if better?.home != .own, let named = SongCopy.move(better ?? now, among: try await copies(named: reference), for: reference) { better = named }
+                if let better { result[song.appleID] = better.track }
+            }
+        }
+        return result
+    }
+
+    private static func copy(from song: Song) -> SongCopy {
+        let album = song.albums?.first
+        // Without an answer about the album, the song is taken to be fine where it is.
+        let home = album.map { SongCopy.home(albumArtist: $0.artistName, isCompilation: $0.isCompilation == true, artist: song.artistName) } ?? .own
+        return SongCopy(track: track(from: song, inLibrary: true), home: home, isSingle: album?.isSingle == true,
+                        isExplicit: song.contentRating == .explicit, released: album?.releaseDate ?? song.releaseDate)
     }
 
     static func track(from song: Song, inLibrary: Bool) -> MusicCore.Track {
@@ -83,23 +133,29 @@ enum AppleMusic {
                                artworkURL: song.artwork?.url(width: 600, height: 600), quality: quality, inLibrary: inLibrary)
     }
 
-    /// Playable songs, in the order asked for. Copies in the user's library come first because downloads there need no connection.
+    /// Playable songs, in the order asked for. Downloaded copies come first because they need no connection. The rest play from
+    /// the catalog, so the cover and album are the ones shown here, or from the user's library if the catalog can't be reached.
     static func playable(_ tracks: [MusicCore.Track]) async throws -> [(track: MusicCore.Track, song: Song)] {
         try await connect()
         var found: [UUID: Song] = [:]
-        let ids = tracks.compactMap(\.libraryID).map { MusicItemID($0) }
-        if !ids.isEmpty {
+        func useLibrary(_ tracks: [MusicCore.Track]) async {
+            let ids = tracks.compactMap(\.libraryID).map { MusicItemID($0) }
+            guard !ids.isEmpty else { return }
             var request = MusicLibraryRequest<Song>()
             request.filter(matching: \.id, memberOf: ids)
-            let songs = (try? await request.response().items).map(Array.init) ?? []
+            let songs = (try? await request.response().items).map { Array($0) } ?? []
             let byID = Dictionary(songs.map { ($0.id.rawValue, $0) }, uniquingKeysWith: { a, _ in a })
             for track in tracks { found[track.id] = track.libraryID.flatMap { byID[$0] } }
         }
-        let missing = tracks.filter { found[$0.id] == nil && $0.appleID != nil }
+        await useLibrary(tracks.filter { $0.isAppleDownload || $0.appleID == nil })
+        let missing = tracks.filter { found[$0.id] == nil }
+        var problem: Error?
         do {
             let catalog = try await catalogSongs(missing.compactMap(\.appleID))
             for track in missing { found[track.id] = track.appleID.flatMap { catalog[$0] } }
-        } catch where !found.isEmpty {}
+        } catch { problem = error }
+        await useLibrary(missing.filter { found[$0.id] == nil })
+        if let problem, found.isEmpty { throw problem }
         return tracks.compactMap { track in found[track.id].map { (track, $0) } }
     }
 
@@ -179,10 +235,12 @@ enum AppleMusic {
         guard let songs = try? await request.response().items else { return }
         let ids = Set(songs.map(\.id.rawValue))
         let byName = Dictionary(songs.map { (songKey($0.title, $0.artistName, $0.albumTitle ?? ""), $0.id.rawValue) }, uniquingKeysWith: { a, _ in a })
+        let byTitle = Dictionary(songs.map { (songKey($0.title, $0.artistName, ""), $0.id.rawValue) }, uniquingKeysWith: { a, _ in a })
         library.setAppleDownloads { track in
             guard track.isOnAppleMusic else { return nil }
             if let id = track.libraryID, ids.contains(id) { return id }
-            return byName[songKey(track.title, track.artist, track.album)]
+            // A song that moved to the artist's own album may be downloaded from the one it was on before.
+            return byName[songKey(track.title, track.artist, track.album)] ?? byTitle[songKey(track.title, track.artist, "")]
         }
     }
 

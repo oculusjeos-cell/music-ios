@@ -40,6 +40,26 @@ final class MatcherTests: XCTestCase {
         }
     }
 
+    func testPrefersTheArtistsOwnAlbum() {
+        func copy(_ album: String, _ home: SongCopy.Home, _ duration: Double = 268, single: Bool = false, explicit: Bool = false, quality: AudioQuality = .lossless) -> SongCopy {
+            SongCopy(track: Track(title: "FEAR", artist: "NF", album: album, duration: duration, quality: quality), home: home, isSingle: single, isExplicit: explicit)
+        }
+        XCTAssertEqual(SongCopy.home(albumArtist: "Various Artists", isCompilation: true, artist: "NF"), .elsewhere)
+        XCTAssertEqual(SongCopy.home(albumArtist: "NF", isCompilation: false, artist: "NF"), .own)
+        XCTAssertEqual(SongCopy.home(albumArtist: "NF", isCompilation: true, artist: "NF & Guest"), .ownCollection)
+        let reference = SongReference(title: "FEAR", artist: "NF", album: "FEAR", duration: 268)
+        let best = copy("Best Of 2026", .elsewhere, quality: .hiRes), ep = copy("FEAR - EP", .own), single = copy("Other - Single", .own, single: true)
+        for order in [[best, ep, single], [single, ep, best]] {
+            XCTAssertEqual(SongCopy.best(order, for: reference)?.track.album, "FEAR - EP")
+            XCTAssertEqual(SongCopy.move(best, among: order, for: reference)?.track.album, "FEAR - EP")
+        }
+        // Another cut, a clean version, or nothing better: the song stays where it is.
+        XCTAssertNil(SongCopy.move(best, among: [copy("Long", .own, 280), copy("Explicit", .own, explicit: true), copy("Hits", .elsewhere)], for: reference))
+        XCTAssertNil(SongCopy.move(ep, among: [single], for: reference))
+        XCTAssertEqual(SongCopy.best([best], for: reference)?.track.album, "Best Of 2026")
+        XCTAssertEqual(SongCopy.best([copy("Long", .own, 280), best], for: reference)?.track.album, "Best Of 2026")
+    }
+
     func testNonLatinTitles() {
         let track = Track(title: "\u{591c}\u{306b}\u{99c6}\u{3051}\u{308b}", artist: "YOASOBI")
         XCTAssertEqual(SongMatcher(tracks: [track]).match(SongReference(title: track.title, artist: "YOASOBI"))?.id, track.id)

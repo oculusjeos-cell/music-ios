@@ -12,6 +12,8 @@ final class Library {
         var blocked: Set<UUID> = []
         /// Optional because the first release saved files without it.
         var hidden: Set<String>?
+        /// Apple's numbers of songs whose album was checked, so each is asked about once.
+        var settled: Set<String>?
     }
 
     private var saved = Saved()
@@ -166,6 +168,35 @@ final class Library {
             if saved.tracks[index].duration == 0 { saved.tracks[index].duration = detail.duration }
             byID[saved.tracks[index].id] = saved.tracks[index]
         }
+        save()
+    }
+
+    /// Songs not yet checked for being on a compilation rather than the artist's own album.
+    var unsettled: [Track] { saved.tracks.filter(isUnsettled) }
+    func isUnsettled(_ track: Track) -> Bool { track.appleID.map { saved.settled?.contains($0) != true } ?? false }
+
+    /// The album an imported song was on.
+    func importedAlbum(of id: UUID) -> String? {
+        for list in saved.playlists where list.origin != .appleMusic {
+            if let entry = list.entries.first(where: { $0.trackID == id && $0.addedHere != true && !$0.reference.album.isEmpty }) { return entry.reference.album }
+        }
+        return nil
+    }
+
+    /// Moves songs to the album they belong on. They stay the same songs, so playlists, likes and history are untouched.
+    func settle(_ checked: [Track], moves: [UUID: Track]) {
+        for index in saved.tracks.indices {
+            guard let home = moves[saved.tracks[index].id] else { continue }
+            saved.tracks[index].appleID = home.appleID
+            saved.tracks[index].album = home.album
+            saved.tracks[index].artworkURL = home.artworkURL ?? saved.tracks[index].artworkURL
+            saved.tracks[index].year = home.year ?? saved.tracks[index].year
+            saved.tracks[index].trackNumber = home.trackNumber
+            saved.tracks[index].quality = home.quality ?? saved.tracks[index].quality
+            saved.tracks[index].duration = home.duration > 0 ? home.duration : saved.tracks[index].duration
+            byID[saved.tracks[index].id] = saved.tracks[index]
+        }
+        saved.settled = (saved.settled ?? []).union(checked.compactMap(\.appleID)).union(moves.values.compactMap(\.appleID))
         save()
     }
 

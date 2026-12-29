@@ -22,7 +22,7 @@ struct PlayheadApp: App {
                 .task { await model.start() }
                 .onChange(of: phase) { _, phase in
                     if phase == .active { model.share.collect(); model.output.refresh() }
-                    if phase == .active, !ProcessInfo.processInfo.arguments.contains("-uitest") { model.player.catchUp(); Task { await model.importer.syncIfNeeded(); model.importer.continueIfNeeded(); await model.taste.refreshIfNeeded(); await model.releases.refresh(from: model.library) } }
+                    if phase == .active, !ProcessInfo.processInfo.arguments.contains("-uitest") { model.player.catchUp(); Task { await model.importer.syncIfNeeded(); model.importer.continueIfNeeded(); model.importer.fixAlbums(); await model.taste.refreshIfNeeded(); await model.releases.refresh(from: model.library) } }
                     if phase == .background { model.library.saveNow(); model.share.shareSession(); model.share.shareLibrary() }
                 }
         }
@@ -68,6 +68,7 @@ final class AppModel {
         await importer.syncIfNeeded()
         importer.continueIfNeeded()
         await AppleMusic.refreshDownloads(in: library)
+        importer.fixAlbums()
         await player.warmUp()
         await taste.refreshIfNeeded()
         await releases.refresh(from: library)

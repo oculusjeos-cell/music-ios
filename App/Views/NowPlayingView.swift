@@ -5,6 +5,7 @@ import SwiftUI
 struct NowPlayingView: View {
     @Environment(Library.self) private var library
     @Environment(Player.self) private var player
+    @Environment(Importer.self) private var importer
     @Environment(\.openDriveMode) private var openDriveMode
     @State private var panel = Panel.cover
     @State private var swipe: CGFloat = 0
@@ -107,6 +108,7 @@ struct NowPlayingView: View {
             guard !Task.isCancelled else { return }
             let artists = await ArtistPage.credits(for: track)
             if !Task.isCancelled { credits = (track.id, artists) }
+            await importer.fixAlbum(of: track)
         }
     }
 

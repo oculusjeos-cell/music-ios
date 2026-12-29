@@ -31,8 +31,13 @@ public struct SongMatcher {
             guard gap < 20 else { return nil }
             score += 1 - gap / 20
         }
-        if !reference.album.isEmpty, normalize(reference.album) == normalize(track.album) { score += 0.5 }
+        if !reference.album.isEmpty, albumName(reference.album) == albumName(track.album) { score += 0.5 }
         return score
+    }
+
+    /// Apple adds "- Single" and "- EP" to album names, which Spotify doesn't.
+    static func albumName(_ album: String) -> String {
+        normalize(album.replacingOccurrences(of: #"(?i)\s+-\s+(single|ep)\s*$"#, with: "", options: .regularExpression))
     }
 
     static func normalize(_ text: String) -> String {
